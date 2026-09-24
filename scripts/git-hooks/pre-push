@@ -1,10 +1,42 @@
 #!/bin/sh
-# Runs DBAS's regression suite before allowing a push. This exists because
-# a fix can look committed and still not be the code that actually runs --
-# this hook is the automated check that would have caught that instead of
-# relying on someone noticing during a live scan.
+# Runs DBAS's regression suite before allowing a push -- but only when the
+# push actually touches DBAS_Engine (the Python backend). This exists
+# because a fix can look committed and still not be the code that actually
+# runs -- this hook is the automated check that would have caught that
+# instead of relying on someone noticing during a live scan. Frontend-only
+# or docs-only pushes skip the ~3 minute suite entirely, since there's
+# nothing for it to actually verify.
 set -e
 REPO_ROOT="$(git rev-parse --show-toplevel)"
+ZERO_SHA="0000000000000000000000000000000000000000"
+EMPTY_TREE="$(git hash-object -t tree /dev/null)"
+
+run_tests=false
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # Deleting a remote ref (e.g. `git push origin --delete branch`) -- no
+    # content is being pushed, nothing to check.
+    [ "$local_sha" = "$ZERO_SHA" ] && continue
+
+    if [ "$remote_sha" = "$ZERO_SHA" ]; then
+        # Remote doesn't have this ref yet (new branch) -- no prior point to
+        # diff against, so diff the whole commit against an empty tree. This
+        # conservatively treats every file in a brand-new branch as
+        # "changed", which is the safe default.
+        base="$EMPTY_TREE"
+    else
+        base="$remote_sha"
+    fi
+
+    if git diff --name-only "$base" "$local_sha" -- | grep -q '^DBAS_Engine/'; then
+        run_tests=true
+    fi
+done
+
+if [ "$run_tests" = false ]; then
+    echo "[pre-push] No DBAS_Engine changes in this push -- skipping regression suite."
+    exit 0
+fi
+
 cd "$REPO_ROOT/DBAS_Engine"
 
 # Use the project's own venv, not whatever "python3" resolves to on PATH --
@@ -18,7 +50,7 @@ else
     PYTHON="python3"
 fi
 
-echo "[pre-push] Running DBAS regression suite..."
+echo "[pre-push] DBAS_Engine changed -- running DBAS regression suite..."
 if ! "$PYTHON" -m unittest tests.test_regression -v; then
     echo ""
     echo "[pre-push] Regression suite FAILED. Push aborted."
