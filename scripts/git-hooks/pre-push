@@ -7,8 +7,19 @@ set -e
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/DBAS_Engine"
 
+# Use the project's own venv, not whatever "python3" resolves to on PATH --
+# a bare `python3` here previously ran against the system interpreter,
+# which has none of DBAS's dependencies installed (curl_cffi, semgrep,
+# etc.), making every push fail with an ImportError that looks like a real
+# regression even when the actual test suite is passing.
+if [ -x "$REPO_ROOT/.venv/bin/python3" ]; then
+    PYTHON="$REPO_ROOT/.venv/bin/python3"
+else
+    PYTHON="python3"
+fi
+
 echo "[pre-push] Running DBAS regression suite..."
-if ! python3 -m unittest tests.test_regression -v; then
+if ! "$PYTHON" -m unittest tests.test_regression -v; then
     echo ""
     echo "[pre-push] Regression suite FAILED. Push aborted."
     echo "[pre-push] Fix the failure, or bypass deliberately with: git push --no-verify"
