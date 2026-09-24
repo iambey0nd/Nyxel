@@ -62,11 +62,27 @@ def discover_forms(session: requests.Session, url: str, timeout: int = 10) -> li
     except Exception:
         soup = BeautifulSoup(resp.text, "html.parser")
 
+    # Use the URL AFTER following redirects (e.g. a directory path the
+    # server 301s to add a trailing slash to) as the base for a
+    # self-submitting form's action, not the original `url` argument. A
+    # form with no `action` attribute submits back to the page it's on --
+    # if that page itself redirected, defaulting to the PRE-redirect URL
+    # makes the submission redirect too, and `requests` (like every real
+    # browser) downgrades POST to GET on a 301/302, silently dropping the
+    # submitted field values. Every scanner module that submits a form
+    # found this way (SQLi/XSS/SSRF/LFI...) would then always see the
+    # same un-parameterized response no matter what payload was sent,
+    # producing a false negative instead of a crash -- much harder to
+    # notice than an error. Confirmed empirically against DVWA's SQLi
+    # page: crawled as "/vulnerabilities/sqli" (no slash), the same
+    # response length came back for every payload until this was fixed.
+    final_url = resp.url
+
     forms = []
     for form_tag in soup.find_all("form"):
         action_attr = form_tag.get("action") or ""
-        action = urljoin(url, action_attr) if action_attr else url
-        action = action.split("#", 1)[0] or url  # strip client-only fragment (e.g. action="#")
+        action = urljoin(final_url, action_attr) if action_attr else final_url
+        action = action.split("#", 1)[0] or final_url  # strip client-only fragment (e.g. action="#")
         method = (form_tag.get("method") or "GET").strip().upper()
         if method not in ("GET", "POST"):
             method = "GET"

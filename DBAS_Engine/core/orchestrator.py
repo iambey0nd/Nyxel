@@ -27,6 +27,14 @@ def _class_to_display_name(class_name: str) -> str:
     # Insert spaces before uppercase letters (handle acronyms like API, XSS, SQL)
     name = re.sub(r'([A-Z]+)([A-Z][a-z])', r'\1 \2', name)
     name = re.sub(r'([a-z])([A-Z])', r'\1 \2', name)
+    # "SQLi" is an irregular acronym -- the trailing lowercase 'i' is part
+    # of the acronym itself ("SQL injection"), not the start of a new
+    # capitalized word, which is what the generic splitting above assumes.
+    # It reads "SQLiScanner" as "SQL" + new-word "LiScanner" and produces
+    # "SQ Li Scanner" instead of "SQLi Scanner" -- merge that specific
+    # mis-split back together (the space it left before the next word,
+    # e.g. "Scanner", is correct and stays).
+    name = name.replace('SQ Li', 'SQLi')
     return name.strip()
 
 

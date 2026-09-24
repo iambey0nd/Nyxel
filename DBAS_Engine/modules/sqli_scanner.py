@@ -420,6 +420,115 @@ class SQLiScannerModule(BaseModule):
                     break
         return findings
 
+    def _test_boolean_based_forms(self, url):
+        """
+        Boolean-based blind SQLi against POST/GET form fields — the form
+        counterpart to _test_boolean_based (which only covers URL query
+        parameters). Without this, a form whose backend escapes quotes but
+        not unquoted logic (e.g. DVWA Medium: `mysqli_real_escape_string()`
+        on an id used unquoted in the query, so `' OR '1'='1` is neutered
+        but ` AND 1=1` / ` AND 1=2` still change the query's logic) was
+        invisible to _test_post_forms, which only ever tries quote-based
+        ERROR_PAYLOADS and only ever looks for a raw DB error message —
+        never a response-content difference. That combination silently
+        missed exactly the class of filter DVWA Medium (and plenty of
+        real apps with partial input sanitization) demonstrates.
+        """
+        findings = []
+        forms = discover_forms(self.session, url, timeout=self.req_timeout)
+
+        for form in forms:
+            action = form["action"]
+            method = form["method"]
+            base_data = form["base_data"]
+
+            try:
+                if method == "POST":
+                    baseline_resp = self.session.post(action, data=base_data, timeout=self.req_timeout, verify=False)
+                else:
+                    baseline_resp = self.session.get(action, params=base_data, timeout=self.req_timeout, verify=False)
+                baseline_len = len(baseline_resp.text)
+            except requests.RequestException:
+                continue
+            if baseline_len == 0:
+                continue
+
+            for field in form["testable_fields"]:
+                original_value = base_data.get(field, "")
+                for true_payload, false_payload in BOOLEAN_PAIRS:
+                    true_data = base_data.copy()
+                    true_data[field] = original_value + true_payload
+                    false_data = base_data.copy()
+                    false_data[field] = original_value + false_payload
+
+                    try:
+                        if method == "POST":
+                            true_resp = self.session.post(action, data=true_data, timeout=self.req_timeout, verify=False)
+                            false_resp = self.session.post(action, data=false_data, timeout=self.req_timeout, verify=False)
+                        else:
+                            true_resp = self.session.get(action, params=true_data, timeout=self.req_timeout, verify=False)
+                            false_resp = self.session.get(action, params=false_data, timeout=self.req_timeout, verify=False)
+                    except requests.RequestException:
+                        continue
+
+                    if true_resp.status_code != 200:
+                        continue
+
+                    true_len = len(true_resp.text)
+                    false_len = len(false_resp.text)
+                    true_vs_false_diff = abs(true_len - false_len)
+                    true_vs_baseline = abs(true_len - baseline_len)
+                    false_vs_baseline = abs(false_len - baseline_len)
+
+                    # Same anchored-to-baseline logic as _test_boolean_based:
+                    # TRUE must look like baseline (data still returned),
+                    # FALSE must diverge from both — see that method's
+                    # docstring for why this beats a bare true-vs-false diff.
+                    is_boolean_sqli = (
+                        true_vs_false_diff >= 3
+                        and true_vs_baseline <= max(5, baseline_len * 0.005)
+                        and false_vs_baseline >= max(3, baseline_len * 0.001)
+                    )
+                    if not is_boolean_sqli:
+                        continue
+
+                    try:
+                        if method == "POST":
+                            confirm_resp = self.session.post(action, data=false_data, timeout=self.req_timeout, verify=False)
+                        else:
+                            confirm_resp = self.session.get(action, params=false_data, timeout=self.req_timeout, verify=False)
+                        confirm_diverges = abs(len(confirm_resp.text) - baseline_len) >= max(3, baseline_len * 0.001)
+                    except requests.RequestException:
+                        confirm_diverges = False
+                    if not confirm_diverges:
+                        continue
+
+                    finding = {
+                        "type": "boolean_based_form",
+                        "field": field,
+                        "true_payload": true_payload,
+                        "false_payload": false_payload,
+                        "response_length_diff": true_vs_false_diff,
+                        "url": action,
+                        "method": method,
+                    }
+                    findings.append(finding)
+
+                    req_data = {
+                        "url": action,
+                        "method": method,
+                        "headers": {"Content-Type": "application/x-www-form-urlencoded"} if method == "POST" else {},
+                        "data": true_data,
+                    }
+                    self.log_poc_event(
+                        "SQL_Injection_Boolean", req_data,
+                        f"Boolean-based SQLi in {method} form field '{field}' at {action} — "
+                        f"{true_vs_false_diff}B response diff",
+                        severity="High"
+                    )
+                    break
+        return findings
+
     def _test_post_forms(self, url):
         """
         Test every <form> discovered on `url` for SQLi, submitting to the
@@ -479,6 +588,7 @@ class SQLiScannerModule(BaseModule):
             "boolean_based": [],
             "time_based": [],
             "post_forms": [],
+            "boolean_based_forms": [],
             "summary": "",
         }
 
@@ -522,9 +632,11 @@ class SQLiScannerModule(BaseModule):
             
             # Always test POST forms on each endpoint
             all_findings["post_forms"].extend(self._test_post_forms(url))
+            all_findings["boolean_based_forms"].extend(self._test_boolean_based_forms(url))
 
         total = (len(all_findings["error_based"]) + len(all_findings["boolean_based"]) +
-                 len(all_findings["time_based"]) + len(all_findings["post_forms"]))
+                 len(all_findings["time_based"]) + len(all_findings["post_forms"]) +
+                 len(all_findings["boolean_based_forms"]))
 
         if total > 0:
             all_findings["summary"] = f"Found {total} potential SQL injection vulnerabilities"

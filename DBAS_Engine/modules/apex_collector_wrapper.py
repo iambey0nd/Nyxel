@@ -18,7 +18,14 @@ class ApexCollectorModule(BaseModule):
     """
     def __init__(self, target: str, config: dict):
         super().__init__(target, config)
-        self.max_pages = self.config.get("max_pages", 10)
+        # 10 was too low for a pentesting crawl -- against a real
+        # multi-section app (verified against DVWA, which has ~15 distinct
+        # vulnerability-category pages alone), the budget was consumed by
+        # generic pages before every category got a turn, so most of the
+        # app's actual testable surface was silently never visited or
+        # scanned. 40 covers a small-to-medium app's sections while
+        # staying bounded; still overridable via config["max_pages"].
+        self.max_pages = self.config.get("max_pages", 40)
         self.bas_mode = self.config.get("bas_mode", True)
         self.download_media = self.config.get("download_media", False)
         proxies = self.config.get("proxies", [])

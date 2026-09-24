@@ -222,21 +222,35 @@ class ApexCollector:
 
     def _priority_score(self, url: str) -> int:
         """
-        Homepage (exact base URL) always scores 0 — scraped first.
-        Then priority keywords. Everything else last.
+        Homepage (exact base URL) always scores 0 — scraped first. Then
+        URLs carrying a query string, since that's the actual testable
+        surface every DAST module needs (SQLi/XSS/SSRF/IDOR/Open Redirect
+        all require a parameter to inject into) — a bounded crawl budget
+        previously got spent almost entirely on generic marketing-site
+        keywords (contact/about/login/...) while pages a scanner could
+        actually exploit got starved out and silently never visited. Then
+        priority keywords. Everything else last.
         """
         url_lower = url.lower().rstrip('/')
         # Give homepage the absolute highest priority
         parsed = urlparse(url)
         if not parsed.path or parsed.path == '/':
             return 0
-        for i, kw in enumerate(PRIORITY_KEYWORDS, start=1):
+        if parsed.query:
+            return 1
+        for i, kw in enumerate(PRIORITY_KEYWORDS, start=2):
             if kw in url_lower:
                 return i
-        return len(PRIORITY_KEYWORDS) + 1
+        return len(PRIORITY_KEYWORDS) + 2
 
     def _sort_queue(self, queue: list) -> list:
-        return sorted(set(queue), key=self._priority_score)
+        # dict.fromkeys (not set()) dedupes while preserving discovery
+        # order — a plain set() reorders by hash, which for same-priority
+        # URLs (the common case: everything outside the keyword list ties
+        # at the same score) turned "which of these pages get crawled
+        # before the page budget runs out" into effectively arbitrary
+        # per-run luck instead of the order they were actually found in.
+        return sorted(dict.fromkeys(queue), key=self._priority_score)
 
     # ------------------------------------------------------------------ #
     #  ROBOTS + SITEMAP

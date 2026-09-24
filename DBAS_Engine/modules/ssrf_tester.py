@@ -113,22 +113,40 @@ class SSRFTesterModule(BaseModule):
     def display_name(self):
         return "SSRF Tester"
 
-    def _check_metadata_reflection(self, response_text: str, payload_url: str = ""):
+    def _check_metadata_reflection(self, response_text: str, payload_url: str = "",
+                                    expected_service: str = None, expected_patterns: list = None):
         """
         Returns (service_name, matched_patterns) if the response body
         contains a cloud-metadata-specific fingerprint, else None.
 
-        Guards against a real false-positive mode found during validation:
-        when the app FAILS to reach an unroutable target (as 169.254.169.254
-        usually is outside an actual cloud VM), many HTTP client libraries'
-        connection-error messages echo the request URL verbatim — e.g.
-        "Max retries exceeded with url: /computeMetadata/v1/ (Caused by...)".
-        A bare keyword match against a URL PATH fragment embedded in an
-        error message is not proof the server ever received real metadata
-        content, so any match is discarded if the payload URL we sent is
-        itself still present in the response (a genuine proxied response
-        contains the fetched resource's OWN content, not the request URL
-        that fetched it).
+        Guards against two real false-positive modes found during
+        validation:
+
+        1. When the app FAILS to reach an unroutable target (as
+           169.254.169.254 usually is outside an actual cloud VM), many
+           HTTP client libraries' connection-error messages echo the
+           request URL verbatim — e.g. "Max retries exceeded with url:
+           /computeMetadata/v1/ (Caused by...)". A bare keyword match
+           against a URL PATH fragment embedded in an error message is not
+           proof the server ever received real metadata content, so any
+           match is discarded if the payload URL we sent is itself still
+           present in the response (a genuine proxied response contains
+           the fetched resource's OWN content, not the request URL that
+           fetched it).
+
+        2. Matching against every service's patterns regardless of which
+           payload URL was actually sent lets an unrelated page turn into
+           a "confirmed" hit for a service that was never even requested —
+           e.g. sending only the AWS probe URL but flagging "Alibaba Cloud
+           IMDS" because the word "hostname" happens to appear somewhere
+           in the page's normal, static content (analytics snippets,
+           cookie banners, etc. commonly contain it). `expected_service`/
+           `expected_patterns` scope the check to the service whose URL
+           this response actually came from, and a single generic word
+           match is no longer enough — at least 2 of that service's
+           fingerprint patterns must hit, since a lone keyword coincidence
+           is far more likely than the response genuinely being cloud
+           metadata content.
         """
         if payload_url:
             if payload_url in response_text:
@@ -142,9 +160,18 @@ class SSRFTesterModule(BaseModule):
             if payload_path and len(payload_path) > 1 and payload_path in response_text:
                 return None
         text_lower = response_text.lower()
+
+        if expected_patterns is not None:
+            hits = [p for p in expected_patterns if re.search(p, text_lower, re.IGNORECASE)]
+            required = min(2, len(expected_patterns))
+            if len(hits) >= required:
+                return expected_service, hits
+            return None
+
         for service_name, _, patterns in METADATA_PROBES:
             hits = [p for p in patterns if re.search(p, text_lower, re.IGNORECASE)]
-            if hits:
+            required = min(2, len(patterns))
+            if len(hits) >= required:
                 return service_name, hits
         return None
 
@@ -152,7 +179,7 @@ class SSRFTesterModule(BaseModule):
         """Try each metadata-endpoint payload in this parameter; a reflected
         fingerprint is a CONFIRMED finding."""
         findings = []
-        for service_name, payload_url, _ in (probes if probes is not None else METADATA_PROBES):
+        for service_name, payload_url, patterns in (probes if probes is not None else METADATA_PROBES):
             test_params = params.copy()
             test_params[param_name] = [payload_url]
             parsed = urlparse(base_url)
@@ -163,7 +190,9 @@ class SSRFTesterModule(BaseModule):
             except requests.RequestException:
                 continue
 
-            hit = self._check_metadata_reflection(resp.text, payload_url)
+            hit = self._check_metadata_reflection(
+                resp.text, payload_url, expected_service=service_name, expected_patterns=patterns
+            )
             if hit:
                 service_name_matched, patterns_matched = hit
                 finding = {
@@ -295,7 +324,7 @@ class SSRFTesterModule(BaseModule):
             action, method, base_data = form["action"], form["method"], form["base_data"]
             ssrf_fields = [f for f in form["testable_fields"] if f.lower() in SSRF_PARAM_NAMES]
             for field in ssrf_fields:
-                for service_name, payload_url, _ in METADATA_PROBES:
+                for service_name, payload_url, patterns in METADATA_PROBES:
                     form_data = base_data.copy()
                     form_data[field] = payload_url
                     try:
@@ -305,7 +334,9 @@ class SSRFTesterModule(BaseModule):
                             resp = self.session.get(action, params=form_data, timeout=self.req_timeout, verify=False)
                     except requests.RequestException:
                         continue
-                    hit = self._check_metadata_reflection(resp.text, payload_url)
+                    hit = self._check_metadata_reflection(
+                        resp.text, payload_url, expected_service=service_name, expected_patterns=patterns
+                    )
                     if hit:
                         service_matched, patterns_matched = hit
                         finding = {
