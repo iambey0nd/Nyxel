@@ -524,10 +524,23 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         # Build remediation data from findings
         from core.cvss_scorer import get_cvss
         from core.remediation_db import get_remediation
+        # A module can log several PoC events for the same underlying
+        # vulnerability against the same endpoint (e.g. LFI Tester trying
+        # multiple traversal-depth payloads until one succeeds) -- each PoC
+        # is genuine evidence, but the same (vulnerability, module, endpoint)
+        # should surface as ONE finding in the report/remediation summary,
+        # not one per payload. Without this, a single real LFI would show up
+        # as four duplicate "Critical" findings, inflating the count and
+        # looking wrong in front of anyone reviewing the report.
+        seen_findings = set()
         remediation_items = []
         for mod_name, mod_pocs in pocs.items():
             for poc in mod_pocs:
                 vuln_name = poc.get("vulnerability", "Vulnerability Detected")
+                dedup_key = (vuln_name, mod_name, req.target)
+                if dedup_key in seen_findings:
+                    continue
+                seen_findings.add(dedup_key)
                 rem = get_remediation(vuln_name)
                 cvss_info = get_cvss(vuln_name)
                 remediation_items.append({
@@ -540,9 +553,14 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         target_state.remediation_data = remediation_items
         from datetime import datetime
         finding_id = 1
+        seen_findings = set()
         for mod_name, mod_pocs in pocs.items():
             for poc in mod_pocs:
                 vuln_name = poc.get("vulnerability", "Vulnerability Detected")
+                dedup_key = (vuln_name, mod_name, req.target)
+                if dedup_key in seen_findings:
+                    continue
+                seen_findings.add(dedup_key)
                 sev_raw = poc.get("severity", "Medium").capitalize()
                 cvss_raw = poc.get("cvss_score", 5.0)
 

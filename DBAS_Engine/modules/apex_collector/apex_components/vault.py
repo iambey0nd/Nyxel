@@ -58,8 +58,19 @@ class EvidenceVault:
                     json.dump(data[key], f, indent=4, ensure_ascii=False)
 
         if data.get('screenshot'):
-            with open(page_folder / 'screenshot.png', 'wb') as f:
+            screenshot_path = page_folder / 'screenshot.png'
+            with open(screenshot_path, 'wb') as f:
                 f.write(data['screenshot'])
+            # `data` is the same dict object the caller keeps and eventually
+            # stores as self.results["crawled_pages"] (see
+            # apex_collector_wrapper.py), which becomes part of the JSON
+            # report. Raw PNG bytes surviving in there crash
+            # report_manager's json.dump() with "Object of type bytes is
+            # not JSON serializable" -- silently failing an otherwise
+            # successful scan. Replace the bytes with the path they were
+            # just saved to, so the reference to the screenshot survives
+            # without the binary payload.
+            data['screenshot'] = str(screenshot_path)
 
         meta = {
             'target_url':   url,
