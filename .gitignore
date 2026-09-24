@@ -1,0 +1,74 @@
+# Python virtual environments
+venv/
+tmp_pdf_venv/
+__pycache__/
+*.pyc
+
+# Local reports & outputs
+reports/
+poc_outputs/
+DBAS_Engine/reports/
+DBAS_Engine/poc_outputs/
+DBAS_Engine/missions/
+DBAS_Engine/.dbas_resume/
+DBAS_Engine/report_*.txt
+
+# Node / Frontend
+node_modules/
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# OS-specific files
+.DS_Store
+Thumbs.db
+
+# Exclude generated local test data & sample targets. NOTE: these used to be
+# blanket *.json / *.html / *.pdf / *.log patterns, which also silently
+# ignored legitimate tracked files (package.json, tsconfig.json, config
+# JSON...) any time someone added a new one — they only stayed tracked
+# because they were force-added once. Targeted patterns instead:
+missions/
+report_*.txt
+dbas_report_*.html
+dbas_report_*.json
+dbas_poc_report_*.pdf
+dbas_remediation_report_*.pdf
+*.log
+ap_shah_text.txt
+server.py.bak
+DBAS_FRONTEND_old/
+target_deployment/
+
+# Secrets and credential-shaped files — never commit these, anywhere in the
+# tree. attack-engine/config/secret.key was previously committed to git
+# unignored (see history-cleanup notes) despite being a real, live
+# encryption key.
+*.key
+*.pem
+secret.key
+attack-engine/config/secret.key
+attack-engine/config/credentials.txt
+attack-engine/config/proxies.txt
+attack-engine/config/stolen_sessions.json
+
+# DBAS_Engine's own credential wordlist -- the tracked file is
+# credential_dump.txt.example (a generic, non-sensitive default). Anyone who
+# swaps in a real breach dump per the file's own instructions should never
+# have that data committed -- this ignores the real filename, not the
+# .example template.
+DBAS_Engine/config/credential_dump.txt
+attack-engine/logs/
+attack-engine/debug/
+.dbas_sast_state.json
+DBAS_Engine/uploads/
+
+# Local Claude Code tool config -- not project source.
+.claude/
+
+# Hash-chained audit trail of real scan runs -- runtime state (same
+# category as reports/), not source, and can reference real test targets.
+DBAS_Engine/audit_log/
+

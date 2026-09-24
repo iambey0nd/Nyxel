@@ -1,0 +1,308 @@
+import re
+import requests
+from abc import ABC, abstractmethod
+from typing import Dict, Any, Optional
+from urllib.parse import urljoin
+
+
+# Field-name substrings that identify anti-CSRF tokens. These must be
+# submitted with their real, freshly-scraped value — overwriting one with a
+# test payload gets the whole request rejected before the payload is ever
+# evaluated by the vulnerable code path, producing a silent false negative.
+CSRF_NAME_HINTS = ("csrf", "authenticity_token", "_token", "__requestverificationtoken",
+                    "verificationtoken", "nonce", "csrfmiddlewaretoken")
+
+# Field types that must never receive a fuzzing payload: they're not
+# attacker-controlled text sinks, and mangling them (or omitting them)
+# just breaks form submission instead of testing anything.
+_NON_INJECTABLE_TYPES = ("submit", "button", "reset", "image", "file")
+
+
+def discover_forms(session: requests.Session, url: str, timeout: int = 10) -> list:
+    """
+    Live-fetches `url` and parses every <form> into a submission-ready dict:
+
+        {
+            "action":          absolute URL the form actually submits to,
+            "method":          "GET" or "POST" (as declared by the form),
+            "base_data":       {field_name: value} pre-filled so every
+                                required field is non-empty (server-side
+                                validation won't reject the request before
+                                the payload reaches a sink), with hidden
+                                fields (CSRF tokens, etc.) carrying their
+                                REAL current value,
+            "testable_fields": field names safe to overwrite with a payload
+                                (excludes CSRF-looking hidden fields and
+                                non-text controls like submit/file buttons),
+        }
+
+    This always re-fetches the page rather than reusing crawl-time data,
+    because CSRF tokens and other hidden state are only valid for a short
+    window — a token scraped during the initial crawl may already be stale
+    by the time a scanner module runs.
+
+    Deliberately does its own lightweight parsing instead of depending on
+    the apex_collector's FormIntel (which strips hidden-field values for
+    report-safety reasons that make it unsuitable for actually submitting
+    forms) — this keeps scanner modules usable standalone against a bare
+    URL, without requiring a prior crawl stage.
+    """
+    try:
+        from bs4 import BeautifulSoup
+    except ImportError:
+        return []
+
+    try:
+        resp = session.get(url, timeout=timeout, verify=False)
+    except requests.RequestException:
+        return []
+
+    try:
+        soup = BeautifulSoup(resp.text, "lxml")
+    except Exception:
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+    forms = []
+    for form_tag in soup.find_all("form"):
+        action_attr = form_tag.get("action") or ""
+        action = urljoin(url, action_attr) if action_attr else url
+        action = action.split("#", 1)[0] or url  # strip client-only fragment (e.g. action="#")
+        method = (form_tag.get("method") or "GET").strip().upper()
+        if method not in ("GET", "POST"):
+            method = "GET"
+
+        base_data = {}
+        testable_fields = []
+        submit_chosen = False
+
+        for tag in form_tag.find_all(["input", "textarea", "select"]):
+            name = tag.get("name")
+            if not name:
+                continue
+
+            if tag.name == "select":
+                selected = tag.find("option", selected=True) or tag.find("option")
+                value = selected.get("value") or selected.get_text(strip=True) if selected else ""
+                base_data[name] = value
+                testable_fields.append(name)
+                continue
+
+            if tag.name == "textarea":
+                base_data[name] = tag.get_text(strip=True) or "dbastest"
+                testable_fields.append(name)
+                continue
+
+            field_type = (tag.get("type") or "text").lower()
+            value = tag.get("value", "")
+
+            if field_type == "submit":
+                # A real browser sends ONLY the one submit button that was
+                # actually clicked. Many server-side handlers (classic PHP:
+                # `if (isset($_POST['btnSign']))`) gate all processing on
+                # that being present — omitting every submit button
+                # silently no-ops the form. But a form can have several
+                # (e.g. "Sign Guestbook" / "Clear Guestbook") and sending
+                # ALL of their name=value pairs at once can trigger more
+                # than one server-side action in a single request —
+                # including destructive ones a real user never intended
+                # to combine. Keep strictly the first and drop the rest.
+                if not submit_chosen:
+                    base_data[name] = value or "Submit"
+                    submit_chosen = True
+                continue
+            if field_type in _NON_INJECTABLE_TYPES:
+                continue
+            if field_type == "checkbox":
+                base_data[name] = value or "on"
+                continue
+            if field_type == "radio":
+                if name not in base_data:
+                    base_data[name] = value or "on"
+                continue
+            if field_type == "hidden":
+                base_data[name] = value
+                if not any(hint in name.lower() for hint in CSRF_NAME_HINTS):
+                    testable_fields.append(name)
+                continue
+
+            # text, password, email, search, url, tel, number, etc.
+            base_data[name] = value or "dbastest"
+            testable_fields.append(name)
+
+        if not testable_fields:
+            continue
+
+        forms.append({
+            "action": action,
+            "method": method,
+            "base_data": base_data,
+            "testable_fields": testable_fields,
+        })
+
+    return forms
+
+
+class BaseModule(ABC):
+    """
+    Base API for all DBAS Engine Modules.
+    All modules must implement this interface to be orchestrator-compatible.
+    """
+    
+    def __init__(self, target: str, config: Dict[str, Any]):
+        self.target = target
+        self.config = config
+        self.results = {}
+        self.poc_events = [] # Payloads that trigger a PoC generation
+
+    @property
+    def display_name(self) -> str:
+        """
+        Human-readable module name for reports.
+        Converts class names like 'APIAbuseTesterModule' to 'API Abuse Tester'.
+        Subclasses can override this for custom display names.
+        """
+        name = self.__class__.__name__
+        # Remove trailing 'Module' or 'WrapperModule'
+        name = re.sub(r'(Wrapper)?Module$', '', name)
+        # Insert spaces before uppercase letters (handle acronyms like API, XSS)
+        name = re.sub(r'([A-Z]+)([A-Z][a-z])', r'\1 \2', name)
+        name = re.sub(r'([a-z])([A-Z])', r'\1 \2', name)
+        return name.strip()
+
+    @abstractmethod
+    def run(self) -> Dict[str, Any]:
+        """
+        Executes the module synchronously.
+        For async modules, this wrapper will run the event loop or use asyncio.run().
+        Returns a dictionary containing the structured module output.
+        """
+        pass
+    
+    def apply_waf_bypass(self, payload: str, bypass_type: str) -> str:
+        """
+        Encodes a payload to bypass simple WAF character filters.
+        Supported types: 'double_url', 'hex', 'html_entity', 'unicode_raw'
+        """
+        import urllib.parse
+        if bypass_type == "double_url":
+            # URL encode twice
+            first = urllib.parse.quote(payload)
+            return urllib.parse.quote(first)
+        elif bypass_type == "hex":
+            # Convert special chars to hex \xHH format
+            return "".join(f"\\x{ord(c):02x}" if not c.isalnum() else c for c in payload)
+        elif bypass_type == "html_entity":
+            # Convert chars to HTML entities &#xHH;
+            return "".join(f"&#x{ord(c):02x};" for c in payload)
+        elif bypass_type == "unicode_raw":
+            # Convert chars to raw unicode format \u00HH
+            return "".join(f"\\u{ord(c):04x}" for c in payload)
+        return payload
+
+    def log_poc_event(self, name: str, request_data: dict, success_metric: str,
+                      severity: Optional[str] = None):
+        """
+        Registers an event that successfully bypassed a defense or triggered a vulnerability.
+        This provides data to the PoC Generator.
+        
+        Args:
+            name: Vulnerability identifier (e.g. "SQL_Injection", "Token_Replay")
+            request_data: Dict with method, url, headers, data, cookies
+            success_metric: Human-readable description of what proved the vulnerability
+            severity: Optional CVSS severity override (Critical/High/Medium/Low/Info).
+                      If not provided, will be looked up from cvss_scorer.
+        
+        request_data should include:
+        {
+            "method": "POST",
+            "url": "https://...",
+            "headers": {"User-Agent": "..."},
+            "data": "...",
+            "cookies": {"session": "..."}
+        }
+        """
+        event = {
+            "name": name,
+            "request_data": request_data,
+            "success_metric": success_metric
+        }
+        if severity:
+            event["severity"] = severity
+        self.poc_events.append(event)
+
+    def get_http_session(self, apply_backoff: bool = True) -> requests.Session:
+        """
+        Builds a pre-configured requests.Session object with:
+          1. Default User-Agent header.
+          2. Preserved session cookies (if parsed from --session-cookie configuration).
+          3. Round-robin proxy rotation if a proxy pool is configured.
+          4. (optional) Adaptive WAF back-off retry on HTTP 429.
+
+        apply_backoff: set False when the caller needs the RAW first-response
+        status code to measure actual defense behavior (e.g. Fairness Under
+        Pressure Tester comparing legit vs. attack blocking rates) — the
+        retry-until-it-succeeds wrapper below is helpful for modules that
+        just want a request to eventually go through, but it silently erases
+        429s for anything that inspects response.status_code afterward,
+        which would corrupt a false-positive/false-negative measurement.
+        """
+        session = requests.Session()
+        
+        # 1. Headers
+        session.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+        })
+        
+        # 2. Parse and apply session cookie if available
+        cookie_str = self.config.get("session_cookie", "")
+        if cookie_str:
+            cookies = {}
+            for chunk in cookie_str.split(";"):
+                chunk = chunk.strip()
+                if "=" in chunk:
+                    k, v = chunk.split("=", 1)
+                    cookies[k.strip()] = v.strip()
+            if cookies:
+                requests.utils.add_dict_to_cookiejar(session.cookies, cookies)
+                
+        # 3. Configure Proxy if available
+        proxies = self.config.get("proxies", [])
+        if proxies:
+            if not hasattr(self, "_proxy_counter"):
+                self._proxy_counter = 0
+            current_proxy = proxies[self._proxy_counter % len(proxies)]
+            self._proxy_counter += 1
+            
+            session.proxies = {
+                "http": current_proxy,
+                "https": current_proxy
+            }
+            
+        # 4. Integrate Adaptive Throttling & WAF Back-off retries (optional)
+        if apply_backoff:
+            original_request = session.request
+
+            def rate_limited_request(*args, **kwargs):
+                import time
+                retries = 3
+                backoff = 1.5
+                for i in range(retries):
+                    try:
+                        response = original_request(*args, **kwargs)
+                        if response.status_code == 429:
+                            retry_after = response.headers.get("Retry-After")
+                            delay = float(retry_after) if retry_after and retry_after.replace('.','',1).isdigit() else backoff
+                            print(f"    [WAF Backoff] HTTP 429 Rate Limit hit. Backing off for {delay}s...")
+                            time.sleep(delay)
+                            backoff *= 2.0
+                            continue
+                        return response
+                    except Exception as e:
+                        if i == retries - 1:
+                            raise e
+                        time.sleep(backoff)
+                        backoff *= 2.0
+                return original_request(*args, **kwargs)
+
+            session.request = rate_limited_request
+        return session

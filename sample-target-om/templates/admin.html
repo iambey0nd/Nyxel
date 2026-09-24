@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DBAS Test Target - Security Control Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background-color: #0f172a; color: #f8fafc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .card { background-color: #1e293b; border: 1px solid #334155; border-radius: 12px; }
+        .card-header { background-color: #334155; border-bottom: 1px solid #475569; font-weight: bold; }
+        .table { color: #e2e8f0; }
+        .badge-low { background-color: #ef4444; color: white; }
+        .badge-high { background-color: #10b981; color: white; }
+        .badge-disabled { background-color: #64748b; color: white; }
+        .btn-custom { background: linear-gradient(135deg, #6366f1, #3b82f6); color: white; border: none; }
+        .btn-custom:hover { background: linear-gradient(135deg, #4f46e5, #2563eb); color: white; }
+    </style>
+</head>
+<body class="p-4">
+    <div class="container-fluid">
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <div>
+                <h1 class="h2 text-info">🛡️ DBAS Test Target: Control Dashboard</h1>
+                <p class="text-muted">Configure endpoints, toggle vulnerabilities, and set security defense strictness.</p>
+            </div>
+            <div>
+                <button onclick="setGlobalLevel('low')" class="btn btn-danger me-2">Set All LOW</button>
+                <button onclick="setGlobalLevel('medium')" class="btn btn-warning text-dark me-2">Set All MEDIUM</button>
+                <button onclick="setGlobalLevel('high')" class="btn btn-success">Set All HIGH</button>
+            </div>
+        </div>
+
+        <div class="row g-4">
+            <!-- Module Controls -->
+            <div class="col-lg-7">
+                <div class="card shadow-sm">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span>Module Vulnerability & Security Controls</span>
+                        <span class="badge bg-secondary">Total Modules: {{ modules|length }}</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="table-responsive">
+                            <table class="table table-dark table-hover align-middle">
+                                <thead>
+                                    <tr>
+                                        <th>Module</th>
+                                        <th>Status</th>
+                                        <th>Security Mode</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for name, cfg in modules.items() %}
+                                    <tr>
+                                        <td class="fw-bold text-uppercase text-info">{{ name.replace('_', ' ') }}</td>
+                                        <td>
+                                            {% if cfg.enabled %}
+                                                <span class="badge bg-success">ENABLED</span>
+                                            {% else %}
+                                                <span class="badge bg-secondary">DISABLED</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                             {% if not cfg.enabled %}
+                                                 <span class="badge badge-disabled">N/A</span>
+                                             {% elif cfg.security_level == 'low' %}
+                                                 <span class="badge badge-low">LOW (Vulnerable)</span>
+                                             {% elif cfg.security_level == 'medium' %}
+                                                 <span class="badge bg-warning text-dark">MEDIUM (Partial WAF)</span>
+                                             {% else %}
+                                                 <span class="badge badge-high">HIGH (Secured)</span>
+                                             {% endif %}
+                                         </td>
+                                         <td>
+                                             <button class="btn btn-sm btn-outline-warning me-1" 
+                                                     onclick="updateConfig('{{ name }}', {% if cfg.enabled %}false{% else %}true{% endif %}, '{{ cfg.security_level }}')">
+                                                 {{ 'Disable' if cfg.enabled else 'Enable' }}
+                                             </button>
+                                             <button class="btn btn-sm btn-outline-danger me-1" onclick="updateConfig('{{ name }}', true, 'low')">LOW</button>
+                                             <button class="btn btn-sm btn-outline-warning me-1" onclick="updateConfig('{{ name }}', true, 'medium')">MED</button>
+                                             <button class="btn btn-sm btn-outline-success" onclick="updateConfig('{{ name }}', true, 'high')">HIGH</button>
+                                         </td>
+                                    </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Activity Logs -->
+            <div class="col-lg-5">
+                <div class="card shadow-sm">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span>Live Security & Attack Telemetry</span>
+                        <button onclick="location.reload()" class="btn btn-sm btn-outline-light">Refresh Logs</button>
+                    </div>
+                    <div class="card-body" style="max-height: 480px; overflow-y: auto;">
+                        {% if logs %}
+                            <ul class="list-group list-group-flush">
+                                {% for log in logs|reverse %}
+                                <li class="list-group-item bg-dark text-light border-secondary">
+                                    <div class="d-flex justify-content-between">
+                                        <strong class="text-warning">[{{ log.module|upper }}]</strong>
+                                        {% if log.result == 'VULNERABLE' %}
+                                            <span class="badge bg-danger">EXPLOITED / VULN</span>
+                                        {% elif log.result == 'BLOCKED' %}
+                                            <span class="badge bg-success">DEFENDED / BLOCKED</span>
+                                        {% else %}
+                                            <span class="badge bg-secondary">{{ log.result }}</span>
+                                        {% endif %}
+                                    </div>
+                                    <small class="text-muted d-block mt-1">{{ log.details }}</small>
+                                </li>
+                                {% endfor %}
+                            </ul>
+                        {% else %}
+                            <p class="text-muted text-center my-4">No security events logged yet. Launch DBAS scans to see live attack telemetry!</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function updateConfig(moduleName, enabled, securityLevel) {
+            fetch('/admin/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ module: moduleName, enabled: enabled, security_level: securityLevel })
+            }).then(() => location.reload());
+        }
+
+        function setGlobalLevel(level) {
+            fetch('/admin/global', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ level: level })
+            }).then(() => location.reload());
+        }
+    </script>
+</body>
+</html>

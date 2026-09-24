@@ -1,0 +1,525 @@
+"""
+CVSS 3.1 Severity Scoring Utility for DBAS.
+
+Maps vulnerability names to standardized CVSS 3.1 scores, severity labels,
+and vector strings. Used by ReportManager and POCGenerator to attach
+industry-standard severity ratings to findings.
+"""
+
+# CVSS 3.1 Severity Thresholds:
+#   Critical: 9.0 - 10.0
+#   High:     7.0 - 8.9
+#   Medium:   4.0 - 6.9
+#   Low:      0.1 - 3.9
+#   Info:     0.0
+
+CVSS_DATABASE = {
+    # Authentication & Credential Attacks
+    "Credential_Stuffing": {
+        "score": 9.8,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-307",
+        "description": "Valid credentials discovered via credential stuffing attack"
+    },
+    "Dictionary_Attack": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-521",
+        "description": "Valid password found via dictionary/brute-force attack"
+    },
+    "Rainbow_Pass_The_Hash": {
+        "score": 8.6,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-916",
+        "description": "Endpoint accepted hashed password instead of plaintext"
+    },
+
+    # Session Management
+    "Token_Replay": {
+        "score": 8.1,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-613",
+        "description": "Session token remains valid after user logout"
+    },
+    "Session_Fixation": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-384",
+        "description": "Session ID not regenerated after authentication"
+    },
+    "Concurrent_Session_Abuse": {
+        "score": 5.4,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N",
+        "cwe": "CWE-613",
+        "description": "No limit on concurrent sessions per account"
+    },
+    "Session_No_Client_Expiry": {
+        "score": 3.1,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-613",
+        "description": "Session cookie has no Max-Age/Expires attribute"
+    },
+    "Session_Timeout_Not_Enforced": {
+        "score": 6.5,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-613",
+        "description": "Idle session remains valid indefinitely with no server-side timeout"
+    },
+
+    # Distributed / Multi-IP Load
+    "Distributed_Attack_No_IP_Defense": {
+        "score": 6.5,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+        "cwe": "CWE-770",
+        "description": "No defense activated against genuinely distributed (multi-IP) request load"
+    },
+    "Distributed_Attack_Breaking_Point": {
+        "score": 0.0,
+        "severity": "Info",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
+        "cwe": "CWE-770",
+        "description": "Informational: defense activation point measured under distributed multi-IP load"
+    },
+
+    # Rate Limiting & API Abuse
+    "Rate_Limit_Bypass": {
+        "score": 5.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+        "cwe": "CWE-770",
+        "description": "No rate limiting enforced on API endpoint"
+    },
+
+    # Bot Detection
+    "Playwright_Headless_Bypass": {
+        "score": 6.5,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+        "cwe": "CWE-799",
+        "description": "Bot detection bypassed using headless browser evasion"
+    },
+    "Scraper_Bypass": {
+        "score": 5.0,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-799",
+        "description": "Web scraping defenses bypassed"
+    },
+
+    # Fairness Issues
+    "False_Positive_Block": {
+        "score": 3.7,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L",
+        "cwe": "CWE-693",
+        "description": "Legitimate user blocked by security controls (false positive)"
+    },
+    "False_Negative_Bypass": {
+        "score": 4.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-693",
+        "description": "Attacker traffic not detected by security controls (false negative)"
+    },
+
+    # Injection Attacks (New modules)
+    "SQL_Injection": {
+        "score": 9.8,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-89",
+        "description": "SQL injection vulnerability detected"
+    },
+    "SQL_Injection_Boolean": {
+        "score": 8.6,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-89",
+        "description": "Boolean-based blind SQL injection detected"
+    },
+    "SQL_Injection_Time": {
+        "score": 8.6,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-89",
+        "description": "Time-based blind SQL injection detected"
+    },
+
+    # XSS Attacks
+    "Reflected_XSS": {
+        "score": 6.1,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+        "cwe": "CWE-79",
+        "description": "Reflected cross-site scripting vulnerability detected"
+    },
+
+    # Access Control
+    "IDOR": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-639",
+        "description": "Insecure Direct Object Reference — unauthorized resource access"
+    },
+
+    # Open Redirect
+    "Open_Redirect": {
+        "score": 4.7,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:N/I:L/A:N",
+        "cwe": "CWE-601",
+        "description": "Open redirect allowing redirection to external domains"
+    },
+    
+    # SAST / Codebase Vulnerability Mapping
+    "Hardcoded_Secret": {
+        "score": 8.9,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:N",
+        "cwe": "CWE-798",
+        "description": "Hardcoded secret, API key, password, or credentials found in source code"
+    },
+    "Command_Injection_Pattern": {
+        "score": 8.8,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-78",
+        "description": "Potential command injection sink identified in dynamic shell execution call"
+    },
+    "Insecure_Deserialization_Pattern": {
+        "score": 8.8,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-502",
+        "description": "Insecure deserialization library sink used (e.g. pickle, yaml)"
+    },
+    "SQL_Concatenation_Pattern": {
+        "score": 8.6,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+        "cwe": "CWE-89",
+        "description": "Insecure SQL query concatenation/string construction pattern found"
+    },
+    "Debug_Mode_Enabled": {
+        "score": 5.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-489",
+        "description": "Debug mode or verbose logging configurations enabled in source settings"
+    },
+    "XSS_InnerHTML_Pattern": {
+        "score": 6.1,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+        "cwe": "CWE-79",
+        "description": "Unescaped DOM writing node (e.g., innerHTML, dangerouslySetInnerHTML) found in frontend"
+    },
+    "Static_Security_Issue": {
+        "score": 5.0,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+        "cwe": "CWE-200",
+        "description": "Static codebase analysis finding"
+    },
+    "SCA_Vulnerability": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-1104",
+        "description": "Use of unmaintained or vulnerable third-party components"
+    },
+
+    # CORS
+    "CORS_Misconfiguration": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-942",
+        "description": "Overly permissive CORS policy — Access-Control-Allow-Origin reflects an "
+                       "untrusted origin (severity escalates to Critical when combined with "
+                       "Access-Control-Allow-Credentials: true)"
+    },
+
+    # SSRF
+    "SSRF_Confirmed": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+        "cwe": "CWE-918",
+        "description": "Server-side request forgery confirmed via reflected cloud metadata / "
+                       "internal service content"
+    },
+    "SSRF_Suggestive": {
+        "score": 3.7,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-918",
+        "description": "Response behavior differs for internal-looking targets vs. an unreachable "
+                       "external host — needs manual confirmation, not an auto-confirmed SSRF"
+    },
+
+    # LFI / Path Traversal
+    "LFI_File_Disclosure": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-22",
+        "description": "Local file inclusion / path traversal — arbitrary server file content disclosed"
+    },
+    "LFI_PHP_Source_Disclosure": {
+        "score": 8.6,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-540",
+        "description": "Application source code disclosed via php://filter wrapper LFI — commonly "
+                       "reveals further hardcoded secrets/credentials"
+    },
+
+    # JWT
+    "JWT_Weak_Secret": {
+        "score": 9.8,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-798",
+        "description": "JWT signed with a common/default secret — attacker can forge arbitrary "
+                       "valid tokens"
+    },
+    "JWT_Alg_None_Bypass": {
+        "score": 9.8,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-347",
+        "description": "Server accepts a JWT with alg=none and no signature — complete "
+                       "authentication bypass"
+    },
+    "JWT_Kid_Null_Byte_Bypass": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-347",
+        "description": "JWT 'kid' header is trusted as a raw verification-key file path, allowing "
+                       "an attacker to redirect it to a known-empty file and forge a valid signature"
+    },
+    "JWT_Expired_Token_Accepted": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-613",
+        "description": "Server accepts a JWT past its own 'exp' claim — token expiry not enforced"
+    },
+    "JWT_Sensitive_Payload_Data": {
+        "score": 3.1,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-311",
+        "description": "JWT payload contains sensitive-looking claims — JWTs are base64-encoded, "
+                       "NOT encrypted, and readable by anyone holding the token"
+    },
+    "JWT_No_Expiry": {
+        "score": 3.1,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-613",
+        "description": "JWT has no 'exp' claim — a single leaked token remains valid indefinitely"
+    },
+
+    # File Upload
+    "File_Upload_RCE": {
+        "score": 10.0,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "cwe": "CWE-434",
+        "description": "Unrestricted file upload led to confirmed remote code execution"
+    },
+    "File_Upload_Unrestricted_Type": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:N/I:H/A:N",
+        "cwe": "CWE-434",
+        "description": "Dangerous file type accepted and stored (served as static content, not "
+                       "executed) — enables stored content attacks (e.g. HTML/SVG stored XSS) and "
+                       "storage abuse"
+    },
+
+    # HTTP Request Smuggling
+    "HTTP_Request_Smuggling_Signal": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-444",
+        "description": "Timing signal suggesting Content-Length/Transfer-Encoding desync — needs "
+                       "manual confirmation with a differential technique before treating as confirmed"
+    },
+
+    # Access Control (cross-session confirmation)
+    "IDOR_Cross_Session": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-639",
+        "description": "A second, independently authenticated account accessed data belonging to "
+                       "a different account — confirmed horizontal privilege escalation"
+    },
+
+    # Security Headers
+    "Missing_Security_Header": {
+        "score": 5.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "cwe": "CWE-693",
+        "description": "Site-wide security header missing (HSTS/CSP/X-Frame-Options/etc.) — "
+                       "specific risk and severity vary by which header"
+    },
+
+    # Session Management (new checks)
+    "No_Concurrent_Session_Limit": {
+        "score": 3.1,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-613",
+        "description": "No limit observed on simultaneous active sessions per account — policy "
+                       "observation, not inherently a vulnerability depending on the application's "
+                       "own concurrent-session requirements"
+    },
+    "No_Session_Timeout": {
+        "score": 3.1,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-613",
+        "description": "Session remains valid after a period of client inactivity with no "
+                       "server-side idle timeout enforced"
+    },
+
+    # Exploit Chains (core/exploit_chain_analyzer.py) — each combines two or
+    # more of this scan's OWN findings into a compounded attack path. Score
+    # is deliberately at or above the highest-scoring individual component,
+    # since the whole point is that the combination is more severe than
+    # either finding reported alone.
+    "ExploitChain_jwt_forgery_idor": {
+        "score": 10.0,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "cwe": "CWE-863",
+        "description": "Exploit chain: JWT forgery combined with broken object-level authorization "
+                       "enables full account takeover of any user"
+    },
+    "ExploitChain_sqli_credential_cracking": {
+        "score": 9.9,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+        "cwe": "CWE-89",
+        "description": "Exploit chain: SQL injection combined with weak credential hashing enables "
+                       "mass credential compromise"
+    },
+    "ExploitChain_lfi_upload_rce": {
+        "score": 10.0,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "cwe": "CWE-434",
+        "description": "Exploit chain: local file inclusion combined with unrestricted file upload "
+                       "enables remote code execution, even though neither finding achieved execution "
+                       "in isolation"
+    },
+    "ExploitChain_cors_data_exfil": {
+        "score": 9.5,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:N/A:N",
+        "cwe": "CWE-942",
+        "description": "Exploit chain: permissive CORS combined with a sensitive-data-exposing finding "
+                       "enables silent cross-origin exfiltration of authenticated data"
+    },
+    "ExploitChain_session_idor_pivot": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-639",
+        "description": "Exploit chain: session-management weakness combined with broken object-level "
+                       "authorization enables horizontal privilege escalation via a captured session"
+    },
+    "ExploitChain_bruteforce_to_authenticated_vuln": {
+        "score": 9.3,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-307",
+        "description": "Exploit chain: weak login brute-force protection provides the authenticated "
+                       "foothold needed to reach an otherwise-unreachable post-authentication vulnerability"
+    },
+    "ExploitChain_stored_xss_no_csp": {
+        "score": 9.4,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N",
+        "cwe": "CWE-79",
+        "description": "Exploit chain: stored XSS combined with a missing Content-Security-Policy "
+                       "removes the browser-level control that would have partially mitigated the payload"
+    },
+    "ExploitChain_ssrf_rce_pivot": {
+        "score": 9.8,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "cwe": "CWE-918",
+        "description": "Exploit chain: SSRF pivot to internal services/cloud metadata combined with "
+                       "confirmed code execution on the same host turns an isolated compromise into a "
+                       "credential-holding pivot point"
+    },
+
+    # XSS (stored)
+    "Stored_XSS": {
+        "score": 9.0,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N",
+        "cwe": "CWE-79",
+        "description": "Stored cross-site scripting — payload persists and executes for every "
+                       "subsequent visitor, not just the submitting session"
+    },
+}
+
+# Default entry for unknown vulnerability types
+_DEFAULT_CVSS = {
+    "score": 0.0,
+    "severity": "Info",
+    "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
+    "cwe": "CWE-000",
+    "description": "Informational finding"
+}
+
+
+def get_cvss(vuln_name: str) -> dict:
+    """
+    Look up the CVSS data for a vulnerability name.
+    Returns a dict with: score, severity, vector, cwe, description.
+    Falls back to a default Info-level entry for unknown names.
+    """
+    return CVSS_DATABASE.get(vuln_name, _DEFAULT_CVSS).copy()
+
+
+def get_severity_label(vuln_name: str) -> str:
+    """Return just the severity label (Critical/High/Medium/Low/Info)."""
+    return CVSS_DATABASE.get(vuln_name, _DEFAULT_CVSS).get("severity", "Info")
+
+
+def get_cvss_score(vuln_name: str) -> float:
+    """Return just the numeric CVSS score."""
+    return CVSS_DATABASE.get(vuln_name, _DEFAULT_CVSS).get("score", 0.0)
+
+
+def classify_score(score: float) -> str:
+    """Classify a numeric CVSS score into a severity label."""
+    if score >= 9.0:
+        return "Critical"
+    elif score >= 7.0:
+        return "High"
+    elif score >= 4.0:
+        return "Medium"
+    elif score > 0.0:
+        return "Low"
+    return "Info"

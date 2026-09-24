@@ -1,0 +1,452 @@
+"""
+IDOR (Insecure Direct Object Reference) Tester Module for DBAS.
+
+Tests API endpoints for authorization bypass by manipulating resource
+identifiers (numeric IDs, UUIDs) in URLs and request parameters.
+Detects horizontal privilege escalation by accessing resources that
+should require different authorization.
+"""
+
+from urllib.parse import urlparse, urljoin
+import sys
+import os
+import re
+import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from modules.base import BaseModule
+
+
+# Common API path patterns that contain resource IDs
+ID_PATH_PATTERNS = [
+    r'/api/(?:v\d+/)?(\w+)/(\d+)',           # /api/v1/users/123
+    r'/(\w+)/(\d+)(?:/|$)',                    # /users/123
+    # UUID
+    r'/(\w+)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})',
+]
+
+# Common endpoint patterns to test
+COMMON_IDOR_PATHS = [
+    "/api/users/{id}",
+    "/api/user/{id}",
+    "/api/profile/{id}",
+    "/api/account/{id}",
+    "/api/orders/{id}",
+    "/api/order/{id}",
+    "/api/documents/{id}",
+    "/api/files/{id}",
+    "/api/messages/{id}",
+    "/api/data/{id}",
+    "/users/{id}",
+    "/profile/{id}",
+    "/account/{id}",
+]
+
+
+class IDORTesterModule(BaseModule):
+    """
+    Module: IDOR Tester.
+    Tests for Insecure Direct Object References by manipulating resource IDs.
+    """
+
+    def __init__(self, target: str, config: dict):
+        super().__init__(target, config)
+        self.req_timeout = self.config.get("idor_timeout", 10)
+        self.test_ids = self.config.get("idor_test_ids", [1, 2, 3, 100, 999])
+        self.session = self.get_http_session()
+        self.session.headers.update({
+            "Accept": "application/json, text/html, */*",
+        })
+
+    @property
+    def display_name(self):
+        return "IDOR Tester"
+
+    def _extract_ids_from_url(self, url):
+        """Extract any numeric or UUID IDs from the target URL path."""
+        parsed = urlparse(url)
+        path = parsed.path
+
+        found_ids = []
+        for pattern in ID_PATH_PATTERNS:
+            matches = re.findall(pattern, path)
+            for match in matches:
+                if isinstance(match, tuple):
+                    resource_type, resource_id = match
+                    found_ids.append({
+                        "resource": resource_type,
+                        "id": resource_id,
+                        "pattern": pattern,
+                    })
+        return found_ids
+
+    def _test_id_enumeration(self, base_url, resource_path, test_ids):
+        """Test sequential ID access on a resource endpoint."""
+        findings = []
+        responses = {}
+
+        for test_id in test_ids:
+            url = base_url.rstrip(
+                "/") + resource_path.replace("{id}", str(test_id))
+            try:
+                resp = self.session.get(
+                    url, timeout=self.req_timeout, verify=False)
+                responses[test_id] = {
+                    "status": resp.status_code,
+                    "length": len(resp.text),
+                    "has_data": resp.status_code == 200 and len(resp.text) > 50,
+                }
+            except requests.RequestException:
+                responses[test_id] = {"status": "error",
+                                      "length": 0, "has_data": False}
+
+        # Analyze: if multiple IDs return 200 with different content, IDOR is likely
+        successful_ids = [tid for tid, r in responses.items()
+                          if r.get("status") == 200 and r.get("has_data")]
+
+        if len(successful_ids) >= 2:
+            # Check content varies (not just a generic page)
+            lengths = [responses[tid]["length"] for tid in successful_ids]
+            has_variety = max(lengths) != min(lengths) if lengths else False
+
+            if has_variety:
+                finding = {
+                    "endpoint": resource_path,
+                    "accessible_ids": successful_ids,
+                    "total_tested": len(test_ids),
+                    "responses": responses,
+                    "vulnerability": "Sequential ID enumeration — multiple resources accessible without auth differentiation",
+                }
+                findings.append(finding)
+
+                # Log PoC for the first accessible ID
+                poc_url = base_url.rstrip(
+                    "/") + resource_path.replace("{id}", str(successful_ids[0]))
+                req_data = {
+                    "url": poc_url,
+                    "method": "GET",
+                    "headers": dict(self.session.headers),
+                }
+                self.log_poc_event(
+                    "IDOR", req_data,
+                    f"IDOR on {resource_path} — accessed IDs: {successful_ids}",
+                    severity="High"
+                )
+
+        return findings
+
+    def _test_id_manipulation_in_target(self, url):
+        """If the target URL itself contains an ID (in path or query), try changing it."""
+        findings = []
+        extracted = self._extract_ids_from_url(url)
+        
+        # 1. Path-based ID manipulation
+        for item in extracted:
+            original_id = item["id"]
+            resource = item["resource"]
+
+            test_ids_to_try = []
+            try:
+                original_int = int(original_id)
+                test_ids_to_try = [
+                    original_int - 1, original_int + 1,
+                    original_int + 2, original_int + 10,
+                ]
+            except ValueError:
+                # UUID
+                continue
+
+            for new_id in test_ids_to_try:
+                if new_id < 0:
+                    continue
+                modified_url = url.replace(f"/{original_id}", f"/{new_id}")
+                try:
+                    resp = self.session.get(
+                        modified_url, timeout=self.req_timeout, verify=False)
+                    if resp.status_code == 200 and len(resp.text) > 50:
+                        # Control check: an endpoint that ignores the ID and
+                        # always renders the same generic page (a common,
+                        # completely non-vulnerable pattern for public
+                        # content — blog posts, product pages, etc.) would
+                        # ALSO return 200 for an almost-certainly-nonexistent
+                        # ID. Without ruling that out, a plain public page
+                        # gets flagged as "IDOR" just for returning 200 on
+                        # any ID at all, which isn't an authorization
+                        # bypass — it's the page working as intended.
+                        control_id = original_int + 999999937
+                        control_url = url.replace(f"/{original_id}", f"/{control_id}")
+                        control_looks_same = False
+                        try:
+                            control_resp = self.session.get(
+                                control_url, timeout=self.req_timeout, verify=False)
+                            if control_resp.status_code == 200:
+                                control_looks_same = abs(len(control_resp.text) - len(resp.text)) < max(50, len(resp.text) * 0.05)
+                        except requests.RequestException:
+                            pass
+                        if control_looks_same:
+                            continue
+                        finding = {
+                            "endpoint": url,
+                            "type": "path_parameter",
+                            "original_id": original_id,
+                            "accessed_id": new_id,
+                            "resource_type": resource,
+                            "status": resp.status_code,
+                        }
+                        findings.append(finding)
+
+                        req_data = {
+                            "url": modified_url,
+                            "method": "GET",
+                            "headers": dict(self.session.headers),
+                        }
+                        self.log_poc_event(
+                            "IDOR", req_data,
+                            f"IDOR: Changed {resource} ID from {original_id} to {new_id} — got 200 OK",
+                            severity="High"
+                        )
+                        break
+                except requests.RequestException:
+                    continue
+
+        # 2. Query-string parameter ID manipulation (e.g. ?post=600)
+        from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+        parsed = urlparse(url)
+        params = parse_qs(parsed.query)
+        
+        id_params = ['post', 'id', 'user', 'account', 'file', 'doc', 'order', 'profile']
+        tampered_params = {}
+        
+        for k, vals in params.items():
+            if k.lower() in id_params and vals:
+                val = vals[0]
+                try:
+                    val_int = int(val)
+                    # Try adjacent IDs
+                    for offset in [-1, 1, 2, 5]:
+                        test_val = val_int + offset
+                        if test_val < 0:
+                            continue
+                        
+                        # Rebuild URL query with the tampered parameter
+                        new_params = dict(params)
+                        new_params[k] = [str(test_val)]
+                        new_query = urlencode(new_params, doseq=True)
+                        modified_url = urlunparse((
+                            parsed.scheme, parsed.netloc, parsed.path,
+                            parsed.params, new_query, parsed.fragment
+                        ))
+                        
+                        try:
+                            resp = self.session.get(modified_url, timeout=self.req_timeout, verify=False)
+                            if resp.status_code == 200 and len(resp.text) > 50:
+                                # Verify the output differs from a basic 404 or empty redirect
+                                if not any(err in resp.text.lower() for err in ["not found", "error", "invalid"]):
+                                    # Same control check as the path-based
+                                    # case above: rule out an endpoint that
+                                    # just ignores the parameter and always
+                                    # renders the same generic page.
+                                    control_val = val_int + 999999937
+                                    control_params = dict(params)
+                                    control_params[k] = [str(control_val)]
+                                    control_query = urlencode(control_params, doseq=True)
+                                    control_url = urlunparse((
+                                        parsed.scheme, parsed.netloc, parsed.path,
+                                        parsed.params, control_query, parsed.fragment
+                                    ))
+                                    control_looks_same = False
+                                    try:
+                                        control_resp = self.session.get(control_url, timeout=self.req_timeout, verify=False)
+                                        if control_resp.status_code == 200:
+                                            control_looks_same = abs(len(control_resp.text) - len(resp.text)) < max(50, len(resp.text) * 0.05)
+                                    except requests.RequestException:
+                                        pass
+                                    if control_looks_same:
+                                        continue
+                                    finding = {
+                                        "endpoint": url,
+                                        "type": "query_parameter",
+                                        "parameter_key": k,
+                                        "original_value": val,
+                                        "accessed_value": test_val,
+                                        "status": resp.status_code,
+                                    }
+                                    findings.append(finding)
+                                    
+                                    req_data = {
+                                        "url": modified_url,
+                                        "method": "GET",
+                                        "headers": dict(self.session.headers),
+                                    }
+                                    self.log_poc_event(
+                                        "IDOR", req_data,
+                                        f"IDOR: Changed query parameter '{k}' from {val} to {test_val} — got 200 OK",
+                                        severity="High"
+                                    )
+                                    break
+                        except requests.RequestException:
+                            continue
+                except ValueError:
+                    continue
+
+        return findings
+
+    def _test_cross_session_access(self, urls_to_probe):
+        """
+        The strongest possible IDOR proof: does a SECOND, independently
+        authenticated user's session (config["secondary_session_cookie"])
+        return valid, substantive data for a URL that was only discovered
+        under the FIRST session's authenticated crawl?
+
+        Every other check in this module is a heuristic run from a single
+        identity — sequential-ID enumeration and control-response comparison
+        are suggestive, but neither can distinguish "broken per-user
+        authorization" from "this happens to be public content" as cleanly
+        as literally proving a second real account can read the first
+        account's data. That's what an actual pentest engagement is paid to
+        demonstrate, and it needs a second session to demonstrate at all —
+        without config["secondary_session_cookie"], this check is skipped
+        rather than faked.
+        """
+        findings = []
+        secondary_cookie_str = self.config.get("secondary_session_cookie", "")
+        if not secondary_cookie_str:
+            return findings
+
+        secondary_session = self.get_http_session()
+        cookies = {}
+        for chunk in secondary_cookie_str.split(";"):
+            chunk = chunk.strip()
+            if "=" in chunk:
+                k, v = chunk.split("=", 1)
+                cookies[k.strip()] = v.strip()
+        if cookies:
+            requests.utils.add_dict_to_cookiejar(secondary_session.cookies, cookies)
+
+        anon_session = requests.Session()
+
+        try:
+            for url in urls_to_probe:
+                if not self._extract_ids_from_url(url):
+                    continue  # only meaningful for URLs that reference a specific resource ID
+                try:
+                    secondary_resp = secondary_session.get(url, timeout=self.req_timeout, verify=False)
+                except requests.RequestException:
+                    continue
+
+                # A lower bar than the module's other "has_data" checks
+                # (which use >50 for guessed HTML endpoints): a compact JSON
+                # API response like {"user":"alice","secret":"..."} is
+                # exactly the shape a real per-resource IDOR leak takes, and
+                # can legitimately be under 50 bytes.
+                if not (secondary_resp.status_code == 200 and len(secondary_resp.text) > 20):
+                    continue
+
+                # Rule out "this endpoint has no authentication at all" — a
+                # real, separately-worth-flagging bug, but a DIFFERENT one
+                # from "a second authenticated identity has excess access."
+                # If a plain, cookie-less request gets the same free pass,
+                # the second session's cookies were never actually the thing
+                # granting access, so this isn't session-based IDOR proof.
+                try:
+                    anon_resp = anon_session.get(url, timeout=self.req_timeout, verify=False)
+                except requests.RequestException:
+                    anon_resp = None
+                anon_also_succeeds = (
+                    anon_resp is not None and anon_resp.status_code == 200 and len(anon_resp.text) > 20
+                )
+                if anon_also_succeeds:
+                    continue
+
+                finding = {
+                    "endpoint": url,
+                    "type": "cross_session_access",
+                    "vulnerability": "A second, independently authenticated session (a different user "
+                                      "account) accessed a resource discovered under a different session's "
+                                      "context and received a valid, substantive response — direct evidence "
+                                      "of missing per-user object-level authorization. (An anonymous, "
+                                      "cookie-less request to the same URL was confirmed NOT to succeed, "
+                                      "ruling out 'this endpoint just has no auth at all' as the explanation.)",
+                }
+                findings.append(finding)
+                req_data = {
+                    "url": url, "method": "GET",
+                    "headers": dict(secondary_session.headers),
+                    "cookies": cookies,
+                }
+                self.log_poc_event(
+                    "IDOR_Cross_Session", req_data,
+                    f"Second authenticated session (different user account) accessed {url} — "
+                    f"resource discovered under a different session's context",
+                    severity="Critical"
+                )
+        finally:
+            secondary_session.close()
+            anon_session.close()
+        return findings
+
+    def run(self):
+        print(f"    [IDOR Tester] Starting access control & IDOR tests on {self.target}...")
+
+        results = {
+            "url_id_manipulation": [],
+            "endpoint_enumeration": [],
+            "cross_session_access": [],
+            "summary": "",
+        }
+
+        try:
+            parsed = urlparse(self.target)
+            base = f"{parsed.scheme}://{parsed.netloc}"
+
+            # 1. Real discovered surface first: mutate IDs found in the target
+            # URL itself and in every page/endpoint recon actually crawled
+            # (config["crawled_pages_list"]), instead of only guessing.
+            urls_to_probe = [self.target]
+            crawled_list = self.config.get("crawled_pages_list", [])
+            for page in crawled_list:
+                if isinstance(page, dict):
+                    url = page.get("url")
+                    if url and url not in urls_to_probe:
+                        urls_to_probe.append(url)
+
+            print(f"    [IDOR Tester] Probing {len(urls_to_probe)} discovered endpoint(s) for ID manipulation.")
+            for url in urls_to_probe:
+                manip_findings = self._test_id_manipulation_in_target(url)
+                if manip_findings:
+                    results["url_id_manipulation"].extend(manip_findings)
+
+            # 2. Fallback/guessed endpoint enumeration: only useful when the
+            # target exposes common REST-style resource paths. Kept as a
+            # secondary check alongside (not instead of) the real surface above.
+            common_paths_to_test = list(COMMON_IDOR_PATHS) + ["/wp-json/wp/v2/users/{id}"]
+            for endpoint_path in common_paths_to_test:
+                enum_findings = self._test_id_enumeration(base, endpoint_path, self.test_ids)
+                if enum_findings:
+                    results["endpoint_enumeration"].extend(enum_findings)
+
+            results["cross_session_access"] = self._test_cross_session_access(urls_to_probe)
+            if not self.config.get("secondary_session_cookie"):
+                results["cross_session_note"] = (
+                    "Skipped: no config['secondary_session_cookie'] supplied. This is the strongest "
+                    "IDOR check available (proving a second real account can read the first account's "
+                    "data) but needs a second authenticated session to run at all."
+                )
+
+            total = len(results["url_id_manipulation"]) + \
+                len(results["endpoint_enumeration"]) + \
+                len(results["cross_session_access"])
+
+            if total > 0 or len(self.poc_events) > 0:
+                results["summary"] = "Access control audits completed with findings."
+                results["vulnerable"] = True
+            else:
+                results["summary"] = "No access control vulnerabilities detected"
+                results["vulnerable"] = False
+        finally:
+            self.session.close()
+
+        self.results = results
+        return self.results

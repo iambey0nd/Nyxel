@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy this file per engagement (e.g. config/auth_acme_q4.json). Every field except 'notes' is required. Then SIGN it before use: python3 cli.py --sign-authorization config/auth_acme_q4.json -- an unsigned or edited-after-signing file is refused. Pass the signed file with --authorization <path>.",
+  "authorized_by": "Jane Doe, CISO, Acme Corp",
+  "engagement_id": "ACME-2026-Q4-EXTERNAL",
+  "target_scope": [
+    "app.acme-corp-staging.example.com",
+    "*.internal-test.acme-corp.example.com",
+    "203.0.113.0/24"
+  ],
+  "valid_from": "2026-09-01T00:00:00Z",
+  "valid_until": "2026-09-30T23:59:59Z",
+  "notes": "Signed statement of work reference: SOW-2026-114. Excludes payment processing subsystem per client request."
+}

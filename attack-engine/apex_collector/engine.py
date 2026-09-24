@@ -1,0 +1,393 @@
+import asyncio
+import re
+from urllib.parse import urljoin, urlparse
+from pathlib import Path
+
+from modules.smart_switch import SmartSwitch
+from modules.deep_parse import DeepParse
+from modules.vault import EvidenceVault
+from modules.dns_intel import DNSIntel
+from modules.header_intel import HeaderIntel
+from modules.js_intel import JSIntel
+from modules.media_downloader import MediaDownloader
+
+from drivers.http_driver import HTTPDriver
+from drivers.browser_driver import BrowserDriver
+
+from modules.active_fuzzer import ActiveFuzzer
+from modules.evasion_manager import EvasionManager
+from modules.detection_tracker import DetectionTracker
+from modules.bas_reporter import BASReporter
+
+CRAWL_CONCURRENCY = 4
+
+PRIORITY_KEYWORDS = [
+    'contact', 'about', 'team', 'staff', 'people', 'directory',
+    'login', 'signin', 'admin', 'dashboard', 'portal',
+    'register', 'signup', 'account', 'members', 'api', 'docs',
+]
+
+
+class ApexCollector:
+    def __init__(self, download_media: bool = True, proxy: str | None = None,
+                 bas_mode: bool = False):
+        self.detector       = SmartSwitch()
+        self.parser         = DeepParse()
+        self.vault          = EvidenceVault()
+        self.http_engine    = HTTPDriver(proxy=proxy)
+        self.browser_engine = BrowserDriver(proxy=proxy)
+        self.dns_intel      = DNSIntel()
+        self.header_intel   = HeaderIntel()
+        self.active_fuzzer  = ActiveFuzzer(proxy=proxy)
+        self.download_media = download_media
+        self.visited        = set()
+        self.semaphore      = asyncio.Semaphore(CRAWL_CONCURRENCY)
+        self._rate_delay    = 0.8  # Adaptive rate-limiting seed value (seconds)
+        self._js_fetched_cache  = set()   # Prevents re-downloading same JS file
+        self._seen_form_sigs    = set()   # Fix 4: cross-page form deduplication
+
+        # BAS Mode
+        self.bas_mode         = bas_mode
+        self._evasion         = EvasionManager() if bas_mode else None
+        self._det_tracker     = DetectionTracker() if bas_mode else None
+        self._page_counter    = 0
+
+    def inject_cookies(self, cookies: dict):
+        """
+        Fix 1: Inject session cookies for authenticated crawls.
+        Pass a dict from a browser export (e.g. EditThisCookie / cookies.json).
+        Both drivers are updated so HTTP-mode and Browser-mode pages both
+        send the authenticated session.
+        """
+        self.http_engine.set_cookies(cookies)
+        # Convert dict → Playwright cookie list
+        self.browser_engine.set_cookies(cookies)
+        print(f"[Engine] Session cookies injected ({len(cookies)} entries).")
+
+    # ------------------------------------------------------------------ #
+    #  SINGLE PAGE
+    # ------------------------------------------------------------------ #
+
+    async def collect(self, url: str, base_url: str = None):
+        """
+        Scrape a single page.
+        base_url: canonical root (e.g. https://example.com) — all pages of a
+                  domain share one mission folder resolved from this URL.
+        In BAS mode: rotates user-agents, varies timing, and logs detection events.
+        """
+        if url in self.visited:
+            return None
+        self.visited.add(url)
+
+        async with self.semaphore:
+            self._page_counter += 1
+            page_num = self._page_counter
+
+            # BAS Mode: get next user-agent and apply timing variation
+            bas_ua = None
+            bas_delay = 0.0
+            if self.bas_mode and self._evasion:
+                bas_ua    = self._evasion.next_user_agent()
+                bas_delay = await self._evasion.wait()
+                should_reset_session = self._evasion.should_rotate_session()
+                if should_reset_session:
+                    await self.http_engine.reset_session()
+                    print(f"  [BAS] Session rotated (page {page_num})")
+                print(f"  [BAS] UA: ...{bas_ua[-40:]} | delay: {bas_delay:.2f}s | profile: {self._evasion.current_profile}")
+            else:
+                should_reset_session = False
+
+            print(f"[*] Extracting: {url}")
+
+            probe       = await self.detector.probe_target(url)
+            driver_mode = probe['driver']
+
+            # P1 fix: reuse the probe response for HTTP-mode pages so we don't
+            # fetch every page twice (probe + driver = double-fetch previously).
+            if driver_mode == 'HTTP' and probe.get('html'):
+                data = {
+                    'html':    probe['html'],
+                    'headers': probe.get('headers', {}),
+                    'status':  probe.get('status'),
+                    'cookies': {},
+                    'mode':    'HTTP_TURBO',
+                }
+            else:
+                if driver_mode == 'HTTP':
+                    data = await self.http_engine.fetch(
+                        url, user_agent=bas_ua,
+                        reset_session=should_reset_session
+                    )
+                else:
+                    data = await self.browser_engine.fetch(url, user_agent=bas_ua)
+
+            if not data or not data.get('html'):
+                print(f"[!] No HTML for {url}")
+                return None
+
+            data['url']          = url
+            data['mode']         = driver_mode
+            data['waf_detected'] = probe.get('waf')
+
+            # BAS Mode: classify any detection events from this page response
+            if self.bas_mode and self._det_tracker:
+                event = self._det_tracker.record_page(
+                    url=url,
+                    page_number=page_num,
+                    http_status=data.get('status', 200),
+                    headers=data.get('headers', {}),
+                    html=data.get('html', ''),
+                    user_agent=bas_ua or 'default',
+                    timing_delay_s=bas_delay,
+                    evasion_profile=self._evasion.current_profile if self._evasion else 'N/A',
+                    waf_name=probe.get('waf'),
+                )
+                # If detection event: log bypass attempt
+                if event:
+                    if driver_mode == 'HTTP':
+                        # Try upgrading to browser mode as bypass
+                        print(f"  [BAS] Attempting bypass: BROWSER_MODE")
+                        retry_data = await self.browser_engine.fetch(url, user_agent=bas_ua)
+                        if retry_data and retry_data.get('html') and len(retry_data['html']) > 500:
+                            self._det_tracker.record_bypass(event, 'BROWSER_MODE', succeeded=True)
+                            data = retry_data
+                        else:
+                            self._det_tracker.record_bypass(event, 'HARD_BLOCK', succeeded=False)
+                    else:
+                        # Browser mode was already in use — try a new UA
+                        new_ua = self._evasion.next_user_agent() if self._evasion else bas_ua
+                        retry_data = await self.browser_engine.fetch(url, user_agent=new_ua)
+                        if retry_data and retry_data.get('html') and len(retry_data['html']) > 500:
+                            self._det_tracker.record_bypass(event, 'UA_ROTATION', succeeded=True)
+                            data = retry_data
+                        else:
+                            self._det_tracker.record_bypass(event, 'HARD_BLOCK', succeeded=False)
+
+            data['loot']         = self.parser.extract_all(
+                data['html'], url,
+                global_seen_form_sigs=self._seen_form_sigs  # Fix 4
+            )
+            data['header_intel'] = self.header_intel.analyze(data.get('headers', {}))
+
+            js_analyzer      = JSIntel(base_url=url, fetched_cache=self._js_fetched_cache)
+            data['js_intel'] = await js_analyzer.analyze(data['html'])
+
+            # Merge JS endpoints — v4.0 uses flat loot['api_endpoints']
+            existing = data['loot'].get('api_endpoints', [])
+            from_js  = data['js_intel'].get('api_endpoints', [])
+            data['loot']['api_endpoints'] = list(set(existing + from_js))
+
+            # P0 fix: use base_url (not page url) so all pages share one folder
+            mission_folder = Path(self.vault._get_mission_folder(base_url or url))
+            media_dir      = mission_folder / 'media'
+            media_dir.mkdir(parents=True, exist_ok=True)
+            downloader = MediaDownloader(output_dir=media_dir, base_url=url)
+
+            if self.download_media:
+                data['media_manifest'] = await downloader.download_all(data['html'])
+            else:
+                urls, embeds = downloader.discover_media_urls(data['html'])
+                data['media_manifest'] = {'urls_discovered': urls, 'embeds': embeds, 'downloaded': []}
+
+            data['vault_path'] = await self.vault.store(data)
+            return data
+
+    # ------------------------------------------------------------------ #
+    #  PRIORITY QUEUE
+    # ------------------------------------------------------------------ #
+
+    def _priority_score(self, url: str) -> int:
+        """
+        Homepage (exact base URL) always scores 0 — scraped first.
+        Then priority keywords. Everything else last.
+        """
+        url_lower = url.lower().rstrip('/')
+        # Give homepage the absolute highest priority
+        parsed = urlparse(url)
+        if not parsed.path or parsed.path == '/':
+            return 0
+        for i, kw in enumerate(PRIORITY_KEYWORDS, start=1):
+            if kw in url_lower:
+                return i
+        return len(PRIORITY_KEYWORDS) + 1
+
+    def _sort_queue(self, queue: list) -> list:
+        return sorted(set(queue), key=self._priority_score)
+
+    # ------------------------------------------------------------------ #
+    #  ROBOTS + SITEMAP
+    # ------------------------------------------------------------------ #
+
+    async def _fetch_robots(self, base_url: str) -> dict:
+        """
+        Parse robots.txt, applying Disallow rules only from User-agent: * sections.
+        P3 fix: previously all Disallow lines were applied regardless of which
+        User-agent block they belonged to (e.g. Googlebot-only rules were
+        incorrectly blocking our scraper).
+        """
+        result = {'disallowed': [], 'sitemaps': []}
+        try:
+            data = await self.http_engine.fetch(urljoin(base_url, '/robots.txt'))
+            if data and data.get('html'):
+                in_wildcard = False
+                for line in data['html'].splitlines():
+                    line = line.strip()
+                    if not line or line.startswith('#'):
+                        continue
+                    lower = line.lower()
+                    if lower.startswith('user-agent:'):
+                        ua = line.split(':', 1)[1].strip()
+                        in_wildcard = (ua == '*')
+                    elif lower.startswith('sitemap:'):
+                        # Sitemap directives are global, not agent-specific
+                        result['sitemaps'].append(line.split(':', 1)[1].strip())
+                    elif in_wildcard and lower.startswith('disallow:'):
+                        path = line.split(':', 1)[1].strip()
+                        if path and path != '/':
+                            result['disallowed'].append(urljoin(base_url, path))
+        except Exception as e:
+            print(f"[!] robots.txt error: {e}")
+        return result
+
+    async def _fetch_sitemap(self, sitemap_url: str) -> list:
+        urls = []
+        try:
+            data = await self.http_engine.fetch(sitemap_url)
+            if data and data.get('html'):
+                for loc in re.findall(r'<loc>(.*?)</loc>', data['html'], re.IGNORECASE):
+                    loc = loc.strip()
+                    if loc.endswith('.xml'):
+                        urls.extend(await self._fetch_sitemap(loc))
+                    else:
+                        urls.append(loc)
+        except Exception:
+            pass
+        return urls
+
+    # ------------------------------------------------------------------ #
+    #  RATE LIMITING
+    # ------------------------------------------------------------------ #
+
+    async def _adaptive_sleep(self, results: list):
+        """
+        P1 fix: replaces the hard-coded 0.8s sleep between batches.
+        Doubles delay on 429/503 (up to 30s); gradually reduces on success.
+        """
+        if any(isinstance(r, dict) and r.get('status') in (429, 503)
+               for r in results):
+            self._rate_delay = min(self._rate_delay * 2, 30.0)
+            print(f"[Engine] Rate-limited — backing off to {self._rate_delay:.1f}s")
+        elif results:
+            self._rate_delay = max(self._rate_delay * 0.9, 0.3)
+        await asyncio.sleep(self._rate_delay)
+
+    # ------------------------------------------------------------------ #
+    #  DEEP CRAWL
+    # ------------------------------------------------------------------ #
+
+    async def deep_crawl(self, start_url: str, max_pages: int = 10):
+        parsed   = urlparse(start_url)
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+        domain   = parsed.netloc
+
+        print(f"\n[Engine] ═══════════════════════════════════")
+        print(f"[Engine]  APEX-COLLECTOR v4.0")
+        print(f"[Engine]  Target : {start_url}")
+        print(f"[Engine]  Max    : {max_pages} pages")
+        print(f"[Engine] ═══════════════════════════════════\n")
+
+        # P1 fix: pre-create mission folder BEFORE concurrent tasks start,
+        # preventing the race where concurrent pages create duplicate timestamped
+        # folders for the same domain.
+        self.vault._get_mission_folder(base_url)
+
+        dns_data = await self.dns_intel.gather(start_url)
+        robots   = await self._fetch_robots(base_url)
+
+        sitemap_urls = []
+        for sm in robots.get('sitemaps', []):
+            sitemap_urls.extend(await self._fetch_sitemap(sm))
+        if not sitemap_urls:
+            sitemap_urls = await self._fetch_sitemap(urljoin(base_url, '/sitemap.xml'))
+
+        seed  = [start_url] + [u for u in sitemap_urls if domain in u]
+        queue = self._sort_queue(seed)
+
+        results, count = [], 0
+
+        # Fix: adaptive rate limiting replaces hard-coded 0.8s sleep
+        await self.browser_engine.start()
+        
+        # Launch active discovery concurrent fuzzing
+        fuzz_task = asyncio.create_task(self.active_fuzzer.fuzz(base_url))
+        active_discoveries = []
+
+        try:
+            while queue and count < max_pages:
+                batch_size = min(CRAWL_CONCURRENCY, max_pages - count, len(queue))
+                # P0 fix: disallow filter moved to link-insertion time (below).
+                # Previously, disallowed URLs were consumed from the queue slice
+                # but never processed, stalling the engine when they clustered.
+                batch = [u for u in queue[:batch_size] if u not in self.visited]
+                queue = queue[batch_size:]
+
+                if not batch:
+                    continue
+
+                batch_results = await asyncio.gather(
+                    *[self.collect(u, base_url=base_url) for u in batch],
+                    return_exceptions=True
+                )
+
+                valid_results = []
+                for result in batch_results:
+                    if not isinstance(result, dict) or not result:
+                        continue
+                    valid_results.append(result)
+                    results.append(result)
+                    count += 1
+                    print(f"[Engine] Progress: {count}/{max_pages}")
+
+                    new_links = (
+                        result['loot']['links'].get('high_value', []) +
+                        result['loot']['links'].get('internal', [])
+                    )
+                    # P0 fix: filter disallowed URLs at insertion time
+                    for link in new_links:
+                        if (link not in self.visited
+                                and link not in queue
+                                and not any(link.startswith(d)
+                                            for d in robots['disallowed'])):
+                            queue.append(link)
+
+                queue = self._sort_queue(queue)[:100]
+                # P1 fix: adaptive rate limiting replaces hard-coded 0.8s sleep
+                await self._adaptive_sleep(valid_results)
+
+        finally:
+            # Wait for active discovery to finish if still running
+            try:
+                active_discoveries = await fuzz_task
+            except Exception:
+                pass
+            
+            # Always clean up, even on KeyboardInterrupt or exception
+            await self.browser_engine.stop()
+            await self.http_engine.close()
+
+        report = await self.vault.write_report(results, start_url, dns_data=dns_data, active_results=active_discoveries)
+
+        # BAS Mode: generate defense assessment report
+        bas_summary = None
+        if self.bas_mode and self._det_tracker:
+            mission_folder = self.vault._get_mission_folder(start_url)
+            bas_summary    = self._det_tracker.get_summary()
+            evasion_stats  = self._evasion.get_stats() if self._evasion else {}
+            reporter       = BASReporter(str(mission_folder))
+            reporter.generate(bas_summary, evasion_stats, start_url)
+            print(f"\n[BAS] Detection events: {bas_summary['total_detection_events']}")
+            print(f"[BAS] Bypass success rate: {bas_summary['bypass_success_rate_pct']}%")
+            print(f"[BAS] Pages before first detection: {bas_summary['pages_before_first_detection']}")
+
+        print(f"\n[Engine] Done — {count} pages scraped.")
+        return results, dns_data, report, bas_summary

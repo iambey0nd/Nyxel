@@ -1,0 +1,29 @@
+# finalabuse.py - API Security Testing Tool Summary
+
+The `finalabuse.py` script acts as an advanced, multi-threaded vulnerability scanner divided into five distinct operational components:
+
+## 1. Unified Key/Secret Discovery
+This operation hunts down credentials and keys that developers may have accidentally left behind and creates Dorks for external intelligence gathering.
+* **Module A (The Scraper):** It queries your target and extracts all embedded `.js` files. It then scans the bodies of those JavaScript and HTML files against 18 different Regex indicators to find hardcoded AWS Cloud Keys, JWT Tokens, Stripe/Slack/Google API Keys, and SSH/RSA Private keys.
+* **Module B (The OSINT Generator):** It parses out the domain and automatically constructs Google Search Dorks (`site:domain ext:env`, `site:github.com "domain"`, etc.) to find leaks floating on the open web.
+
+## 2. Discovery & Recon (Crawler + Fuzzer)
+This module maps out the exposed surface area of the target.
+* **Dynamic Web Crawler:** Starts at the main URL and parses the website's literal source code for string patterns that look like paths, internal loops, `href`, and `src` tags, visiting them one by one (up to 100 pages) to discover hidden pages and API routing.
+* **Hidden File Fuzzing:** Underneath the hood, it simultaneously forces the queue to probe for ~60 well-known sensitive unlinked files (like `.env`, `backup.tar.gz`, `docker-compose.yml`, `phpinfo.php`) to see if the server exposes infrastructure files. 
+
+## 3. Rate Limit Testing 
+* Specifically designed to establish how many requests an endpoint can handle before denying traffic (typically a `429 Too Many Requests` code).
+* It prompts you for a custom volume limit and spins up 50 threads doing simultaneous HTTP requests. If no rate limits trigger, it Flags the vulnerability in the ultimate findings.
+
+## 4. DoS (Denial of Service) Flood Attack Simulation
+* Operates similarly to the Rate Limit test but forces maximum concurrency (100 threads) to stress test server thresholds. 
+* It's hunting for infrastructure failure. If the server collapses and returns `500 Internal Server Error`, `502 Bad Gateway`, or times out for more than 10% of total traffic, it records the server as unstable under load.
+* **Lifecycle Control:** Both this feature and the Rate Limiting feature allow you to interject at any time using `Ctrl+C` to cleanly **Pause**, **Resume**, **Restart**, or **Abort** the attack so you don't lose progress or crash the terminal.
+
+## 5. Automated Reporting Engine
+Once scanning completes (or whenever you decide to stop), the code wraps all its data into a clean text file `API_Full_Audit_TIMESTAMP.txt`. It breaks down:
+* **An Executive Summary** showing a simple `VULNERABLE` or `PROTECTED` status.
+* **Section 1:** High-severity hardcoded secrets scraped from public JS.
+* **Section 2:** The discovered layout of endpoints and OSINT footprint links.
+* **Section 3 & 4:** Total speed averages, distribution of HTTP status codes, and vulnerabilities resulting from the heavy traffic simulations.

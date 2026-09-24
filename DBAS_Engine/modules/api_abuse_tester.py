@@ -1,0 +1,130 @@
+from modules.base import BaseModule
+from collections import Counter
+import threading
+import time
+import sys
+import os
+import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+# Add parent to path for importing DBAS BaseModule
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+class APIAbuseTesterModule(BaseModule):
+    """
+    Module 6: API Abuse Tester.
+    Refactored from finalabuse.py. Simulates stress tests, DOS patterns, and measures rate-limit bypasses.
+    """
+
+    def __init__(self, target: str, config: dict):
+        super().__init__(target, config)
+        # apply_backoff=False is required here, not optional: this module's
+        # entire job is to observe whether/how the target rate-limits, by
+        # counting status codes in status_distribution and checking for 429.
+        # The default backoff-enabled session silently retries past 429s
+        # with sleep+backoff until it gets a non-429 response, which means
+        # status_distribution would show 0 occurrences of 429 even against a
+        # target that DOES rate-limit correctly -- producing a false "No
+        # Rate Limiting Enforced" finding for a defended target. Same bug
+        # class as the one fixed in fairness_tester.py.
+        self.session = self.get_http_session(apply_backoff=False)
+        self.volume = self.config.get("api_abuse_volume", 100)
+        self.concurrency = self.config.get("api_abuse_concurrency", 10)
+
+    def _make_request(self, url, method='GET', timeout=3):
+        try:
+            resp = self.session.request(
+                method, url, timeout=timeout, verify=False)
+            return resp.status_code, resp.text, resp.headers, resp.cookies
+        except Exception:
+            return "FAILED", "", {}, {}
+
+    def execute_stress_test(self, test_name, volume, concurrency):
+        status_tracker = Counter()
+        completed_requests = 0
+        lock = threading.Lock()
+
+        # Capture the first successful bypass for PoC
+        first_bypass_captured = False
+
+        def worker():
+            nonlocal completed_requests, first_bypass_captured
+            while True:
+                with lock:
+                    if completed_requests >= volume:
+                        break
+                    completed_requests += 1
+
+                status, text, hdrs, cookies = self._make_request(self.target)
+
+                with lock:
+                    status_tracker[status] += 1
+
+                    # If we bypassed rate-limiting (e.g., getting a 200 instead of 429 after many requests)
+                    # For simplicity, if we hit a 200 after 50 requests, we log the PoC
+                    if status == 200 and completed_requests > 50 and not first_bypass_captured:
+                        first_bypass_captured = True
+                        req_data = {
+                            "url": self.target,
+                            "method": "GET",
+                            "headers": dict(self.session.headers),
+                            "cookies": dict(cookies)
+                        }
+                        self.log_poc_event(
+                            test_name, req_data, f"Status 200 after {completed_requests} requests")
+
+        threads = []
+        for _ in range(concurrency):
+            t = threading.Thread(target=worker)
+            t.daemon = True
+            t.start()
+            threads.append(t)
+
+        start_time = time.time()
+        for t in threads:
+            t.join()
+        end_time = time.time()
+
+        duration = end_time - start_time
+        rps = volume / duration if duration > 0 else 0
+
+        return {
+            "volume": volume,
+            "duration_sec": round(duration, 2),
+            "rps": round(rps, 2),
+            "status_distribution": dict(status_tracker)
+        }
+
+    def run(self):
+        # We run the stress test logic natively
+        print(
+            f"    [API Abuse] Starting Rate Limit Test on {self.target} (Vol: {self.volume}, Conc: {self.concurrency})")
+        rl_stats = self.execute_stress_test(
+            "Rate_Limit_Bypass", self.volume, self.concurrency)
+
+        self.results["rate_limit_test"] = rl_stats
+
+        # Check if rate limits were missing (no 429s)
+        if 429 not in rl_stats["status_distribution"]:
+            self.results["vulnerability"] = "No Rate Limiting Enforced (429 not seen)."
+            # This finding must be logged as a PoC event, not just set on
+            # self.results: the client-facing PDF report is built exclusively
+            # from poc_results (see report_manager.py's
+            # _compile_executive_summary), so without this call the finding
+            # is correctly *detected* here but silently never appears in the
+            # report a client receives.
+            self.log_poc_event(
+                "Rate_Limit_Bypass",
+                {
+                    "url": self.target,
+                    "method": "GET",
+                    "headers": dict(self.session.headers),
+                },
+                f"No HTTP 429 seen across {rl_stats['volume']} requests "
+                f"({rl_stats['rps']} req/s) — rate limiting appears absent.",
+                severity="Medium",
+            )
+
+        return self.results

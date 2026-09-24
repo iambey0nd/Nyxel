@@ -1,0 +1,208 @@
+"""
+Open Redirect Checker Module for DBAS.
+
+Tests URL parameters commonly used for redirects (e.g., ?redirect=, ?next=, ?url=)
+to determine if the application allows redirection to external, attacker-controlled domains.
+
+Detection method:
+  1. Identifies redirect-related parameters in the target URL or tests common ones
+  2. Injects external domain URLs as parameter values
+  3. Checks if the server responds with a 3xx redirect to the injected URL
+"""
+
+import sys
+import os
+import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from modules.base import BaseModule
+
+
+# Common parameter names used for redirects
+REDIRECT_PARAMS = [
+    "redirect", "redirect_url", "redirect_uri",
+    "next", "next_url", "nextUrl",
+    "url", "return", "return_url", "returnUrl",
+    "continue", "dest", "destination",
+    "redir", "rurl", "target", "view",
+    "forward", "forward_url", "goto",
+    "out", "checkout_url", "return_to",
+    "callback", "callback_url",
+]
+
+# External URLs to test redirection to
+EXTERNAL_TARGETS = [
+    "https://evil.com",
+    "//evil.com",
+    "https://evil.com/phish",
+    "/\\evil.com",
+    "https:evil.com",
+    "////evil.com",
+    "https://evil.com%00.legitimate.com",
+    "https://evil.com?.legitimate.com",
+    "https://evil.com#.legitimate.com",
+    "https://evil.com@legitimate.com",
+]
+
+
+class OpenRedirectCheckerModule(BaseModule):
+    """
+    Module: Open Redirect Checker.
+    Tests for unvalidated redirects in URL parameters.
+    """
+
+    def __init__(self, target: str, config: dict):
+        super().__init__(target, config)
+        self.req_timeout = self.config.get("redirect_timeout", 10)
+        self.session = self.get_http_session()
+
+    @property
+    def display_name(self):
+        return "Open Redirect Checker"
+
+    def _is_external_redirect(self, response, target_domain):
+        """Check if the response redirects to an external domain."""
+        if response.status_code in [301, 302, 303, 307, 308]:
+            location = response.headers.get("Location", "")
+            if location:
+                try:
+                    redirect_parsed = urlparse(location)
+                    redirect_host = redirect_parsed.hostname or ""
+                    # Check if redirect goes outside the target domain
+                    if redirect_host and redirect_host != target_domain:
+                        # Verify it's actually an external domain, not a subdomain
+                        if not redirect_host.endswith(f".{target_domain}"):
+                            return True, location
+                except Exception:
+                    pass
+        return False, ""
+
+    def _test_param_redirect(self, base_url, param_name, params):
+        """Test a specific parameter for open redirect."""
+        findings = []
+        target_domain = urlparse(base_url).hostname
+
+        for external_url in EXTERNAL_TARGETS:
+            test_params = params.copy()
+            test_params[param_name] = [external_url]
+
+            parsed = urlparse(base_url)
+            query_string = urlencode(test_params, doseq=True)
+            test_url = urlunparse(parsed._replace(query=query_string))
+
+            try:
+                resp = self.session.get(
+                    test_url, timeout=self.req_timeout,
+                    verify=False, allow_redirects=False
+                )
+
+                is_external, redirect_location = self._is_external_redirect(resp, target_domain)
+                if is_external:
+                    finding = {
+                        "parameter": param_name,
+                        "payload": external_url,
+                        "redirect_status": resp.status_code,
+                        "redirect_location": redirect_location,
+                        "test_url": test_url,
+                    }
+                    findings.append(finding)
+
+                    req_data = {
+                        "url": test_url,
+                        "method": "GET",
+                        "headers": dict(self.session.headers),
+                    }
+                    self.log_poc_event(
+                        "Open_Redirect", req_data,
+                        f"Open redirect via '{param_name}' → {redirect_location} (HTTP {resp.status_code})",
+                        severity="Medium"
+                    )
+                    break  # One confirmed redirect per param is enough
+
+            except requests.RequestException:
+                continue
+
+        return findings
+
+    def _test_url(self, url):
+        """Run the redirect-parameter probes against a single URL, returning
+        (findings, tested_param_names)."""
+        findings = []
+        parsed = urlparse(url)
+        existing_params = parse_qs(parsed.query)
+
+        # Test existing URL parameters that look redirect-related
+        params_to_test = []
+        for param_name in existing_params:
+            if param_name.lower() in [p.lower() for p in REDIRECT_PARAMS]:
+                params_to_test.append(param_name)
+
+        # Also probe common redirect parameter names even if not in URL
+        base_url_no_query = urlunparse(parsed._replace(query=""))
+        for common_param in REDIRECT_PARAMS:
+            if common_param not in [p.lower() for p in existing_params.keys()]:
+                params_to_test.append(common_param)
+
+        for param_name in params_to_test:
+            if param_name in existing_params:
+                test_params = existing_params.copy()
+            else:
+                test_params = {param_name: ["/"]}
+
+            param_findings = self._test_param_redirect(
+                base_url_no_query if param_name not in existing_params else url,
+                param_name, test_params
+            )
+            findings.extend(param_findings)
+
+        return findings, params_to_test
+
+    def run(self):
+        print(f"    [Open Redirect] Starting redirect tests on {self.target}...")
+
+        results = {
+            "findings": [],
+            "tested_params": [],
+            "summary": "",
+        }
+
+        try:
+            # Build the list of endpoints to test: the target itself plus every
+            # page recon actually crawled (config["crawled_pages_list"]) — not
+            # just the single target URL — so real discovered redirect params
+            # (needs_redirect_params surface) are actually exercised.
+            urls_to_scan = [self.target]
+            crawled_list = self.config.get("crawled_pages_list", [])
+            for page in crawled_list:
+                if isinstance(page, dict):
+                    url = page.get("url")
+                    if url and url not in urls_to_scan:
+                        urls_to_scan.append(url)
+
+            print(f"    [Open Redirect] Derived {len(urls_to_scan)} endpoint(s) for redirect testing.")
+
+            all_tested_params = []
+            for url in urls_to_scan:
+                findings, tested_params = self._test_url(url)
+                results["findings"].extend(findings)
+                for p in tested_params:
+                    if p not in all_tested_params:
+                        all_tested_params.append(p)
+
+            results["tested_params"] = all_tested_params
+
+            total = len(results["findings"])
+            if total > 0:
+                results["summary"] = f"Found {total} open redirect vulnerabilities"
+                results["vulnerable"] = True
+            else:
+                results["summary"] = f"No open redirect vulnerabilities detected (tested {len(all_tested_params)} param name(s) across {len(urls_to_scan)} endpoint(s))"
+                results["vulnerable"] = False
+        finally:
+            self.session.close()
+
+        self.results = results
+        return self.results

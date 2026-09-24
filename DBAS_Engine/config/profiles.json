@@ -1,0 +1,155 @@
+{
+    "python_requests": {
+        "tier": 1,
+        "label": "Python requests",
+        "headers": {
+            "User-Agent": "python-requests/2.31.0",
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate",
+            "Connection": "keep-alive"
+        }
+    },
+    "curl": {
+        "tier": 1,
+        "label": "curl / wget",
+        "headers": {
+            "User-Agent": "curl/8.4.0",
+            "Accept": "*/*"
+        }
+    },
+    "scrapy": {
+        "tier": 1,
+        "label": "Scrapy spider",
+        "headers": {
+            "User-Agent": "Scrapy/2.11.0 (+https://scrapy.org)",
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            "Accept-Language": "en",
+            "Accept-Encoding": "gzip, deflate"
+        }
+    },
+    "httpx_raw": {
+        "tier": 1,
+        "label": "httpx / aiohttp",
+        "headers": {
+            "User-Agent": "python-httpx/0.27.0",
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate, br"
+        }
+    },
+    "headless_chrome": {
+        "tier": 2,
+        "label": "Headless Chrome",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/124.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br"
+        }
+    },
+    "phantomjs": {
+        "tier": 2,
+        "label": "PhantomJS",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Unknown; Linux x86_64) AppleWebKit/538.1 (KHTML, like Gecko) PhantomJS/2.1.1 Safari/538.1",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+    },
+    "selenium_chrome": {
+        "tier": 2,
+        "label": "Selenium / ChromeDriver",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.6367.82 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Sec-Ch-Ua": "\"Chromium\";v=\"124\"",
+            "Sec-Ch-Ua-Mobile": "?0"
+        }
+    },
+    "disguised_bot": {
+        "tier": 3,
+        "label": "Disguised bot (full Chrome headers)",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Sec-Ch-Ua": "\"Google Chrome\";v=\"124\", \"Chromium\";v=\"124\", \"Not-A.Brand\";v=\"99\"",
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": "\"Windows\"",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1"
+        }
+    },
+    "playwright_stealth": {
+        "tier": 3,
+        "label": "Playwright stealth (spoofed macOS)",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Sec-Ch-Ua": "\"Google Chrome\";v=\"124\"",
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": "\"macOS\"",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none"
+        }
+    },
+    "ua_rotation": {
+        "tier": 4,
+        "label": "UA rotation + ordered headers",
+        "evasion": ["ua_rotation", "header_order"],
+        "dynamic": true,
+        "template": "ua_rotation",
+        "delay_range": [1.0, 5.0]
+    },
+    "referrer_google": {
+        "tier": 4,
+        "label": "Referrer spoofing (via Google)",
+        "evasion": ["referrer_spoofing"],
+        "dynamic": true,
+        "template": "referrer_google",
+        "delay_range": [2.0, 8.0]
+    },
+    "cookie_session": {
+        "tier": 4,
+        "label": "Cookie persistence (return visitor)",
+        "evasion": ["cookie_persistence", "session_simulation"],
+        "dynamic": true,
+        "template": "cookie_session",
+        "use_cookies": true,
+        "delay_range": [3.0, 12.0]
+    },
+    "throttled_human_pace": {
+        "tier": 4,
+        "label": "Throttled human-pace crawl",
+        "evasion": ["human_timing", "rate_throttle"],
+        "dynamic": true,
+        "template": "throttled_human_pace",
+        "delay_range": [5.0, 20.0]
+    },
+    "real_human": {
+        "tier": 0,
+        "label": "Real human browser (baseline)",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Sec-Ch-Ua": "\"Google Chrome\";v=\"124\", \"Chromium\";v=\"124\", \"Not-A.Brand\";v=\"99\"",
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": "\"Windows\"",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1",
+            "Cache-Control": "max-age=0"
+        }
+    }
+}

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs DBAS's regression suite before allowing a push. This exists because
+# a fix can look committed and still not be the code that actually runs --
+# this hook is the automated check that would have caught that instead of
+# relying on someone noticing during a live scan.
+set -e
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT/DBAS_Engine"
+
+echo "[pre-push] Running DBAS regression suite..."
+if ! python3 -m unittest tests.test_regression -v; then
+    echo ""
+    echo "[pre-push] Regression suite FAILED. Push aborted."
+    echo "[pre-push] Fix the failure, or bypass deliberately with: git push --no-verify"
+    exit 1
+fi
+echo "[pre-push] Regression suite passed."

@@ -1,0 +1,31 @@
+version: '3.8'
+
+# DBAS's OWN application database (user accounts, roles, sessions) — not to
+# be confused with target_deployment/docker-compose.yml, which stands up
+# deliberately vulnerable SCAN TARGETS. This is infrastructure for the app
+# itself.
+#
+# Usage: docker compose -f docker-compose.dev.yml up -d
+# Then set DATABASE_URL=postgresql://dbas:dbas_dev_password@localhost:5433/dbas
+# (see DBAS_Engine/core/auth/db.py for the default if unset).
+services:
+  dbas-postgres:
+    image: postgres:16-alpine
+    container_name: dbas-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dbas
+      POSTGRES_PASSWORD: dbas_dev_password
+      POSTGRES_DB: dbas
+    ports:
+      - "5433:5432"  # non-default host port so it doesn't collide with a local Postgres install
+    volumes:
+      - dbas_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbas"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  dbas_postgres_data:

@@ -1,0 +1,32 @@
+Workspace File Descriptions
+
+1. Defense_Validation_Platform (1).pdf
+   A project specifications document for a Defense Validation Platform. It outlines the core, advanced, and supporting modules (e.g., Credential Stuffing, Web Scraping, API Abuse) and the deliverables produced by security testing.
+
+2. apiabusetestersummary.txt
+   A text summary of the finalabuse.py security testing tool. It explains its five main modules: secret discovery, web crawling/fuzzing, rate limit testing, Denial of Service (DoS) simulation, and automated reporting.
+
+3. bot_detection_toolkit-summary.docx
+   A user guide and technical summary for the Bot Detection & Defense Testing Toolkit. It covers how to run the Bot Detection Evaluator and the Defense Fairness Tester to find flaws in bot-detection systems.
+
+4. extract_pdf.py
+   A simple helper script that parses and extracts text from PDF documents using the pypdf library. It prints the extracted text directly to the console.
+
+5. fairness tester & session auditor summary.docx
+   A document detailing how the session_auditor.py and fairness_tester.py scripts function. It explains session vulnerability targets and how to measure user experience disruption during an active attack.
+
+6. fairness_tester.py
+   A CLI tool that evaluates defense behavior (such as WAF or rate limiting). It simulates simultaneous malicious and legitimate user traffic to calculate the False Positive Rate (FPR), False Negative Rate (FNR), and overall Fairness Score.
+
+7. finalabuse.py
+   An advanced API security scanning tool. It combines regex-based secret scanning, OSINT Google search dorks, endpoint fuzzing, rate limit testing, and DoS testing into a single utility.
+
+8. session_auditor.py
+   A testing tool targeting authentication and session management flow. It performs automated checks for session fixation, token replay (logout invalidation), concurrent session enforcement, and session timeouts.
+
+---
+Main Subdirectories:
+- DBAS_Engine: The core backend framework codebase implementing rate-limiting, simulation targets, and evaluation modules.
+- attack-engine: Containerized agent execution framework responsible for launching controlled security attacks.
+- project: The main Python application workspace featuring build definitions, source directories, and unit tests.
+- venv / tmp_pdf_venv: Python virtual environments containing system dependencies required to execute the toolkit.

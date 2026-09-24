@@ -1,0 +1,165 @@
+import type {
+  AuthUser,
+  DiscoveredAsset,
+  HistoryEntry,
+  InviteEntry,
+  KnowledgeEntry,
+  PocReport,
+  Role,
+  ScanStartRequest,
+  ScanStatusResponse,
+  SystemStats,
+} from './types'
+
+// The backend enforces DBAS_API_KEY once that env var is set server-side
+// (see DBAS_Engine/server.py's verify_api_key). Configure the matching key
+// here at build time via VITE_DBAS_API_KEY; unset means the backend also has
+// no key configured, and requests go out exactly as before (dev mode).
+const API_KEY: string = (import.meta as any).env?.VITE_DBAS_API_KEY || ''
+
+class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers || {})
+  headers.set('Content-Type', 'application/json')
+  if (API_KEY) headers.set('X-API-Key', API_KEY)
+
+  // The auth session lives in an httpOnly cookie (see core/auth/router.py) —
+  // without this, the browser won't send it, and every request would look
+  // logged-out even right after a successful login.
+  const res = await fetch(path, { ...init, headers, credentials: 'include' })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const body = await res.json()
+      detail = body.detail || detail
+    } catch {
+      // response wasn't JSON — fall back to statusText
+    }
+    throw new ApiError(res.status, detail)
+  }
+  return res.json()
+}
+
+// For direct navigation / <iframe src> / window.open PDF downloads, which
+// can't carry a custom header — the backend also accepts the key as an
+// `api_key` query param for exactly this reason.
+export function withApiKey(url: string): string {
+  if (!API_KEY) return url
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}api_key=${encodeURIComponent(API_KEY)}`
+}
+
+export const api = {
+  startScan: (req: ScanStartRequest) =>
+    apiFetch<{ message: string; scan_id: string; status: string }>('/api/scan/start', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  stopScan: (scanId?: string) =>
+    apiFetch<{ message: string }>(`/api/scan/stop${scanId ? `?scan_id=${scanId}` : ''}`, {
+      method: 'POST',
+    }),
+
+  getStatus: (scanId?: string) =>
+    apiFetch<ScanStatusResponse>(`/api/scan/status${scanId ? `?scan_id=${scanId}` : ''}`),
+
+  getLogs: (scanId?: string) =>
+    apiFetch<{ logs: string[] }>(`/api/scan/logs${scanId ? `?scan_id=${scanId}` : ''}`),
+
+  getHistory: () => apiFetch<HistoryEntry[]>('/api/scan/history'),
+
+  getHistoryItem: (scanId: string) => apiFetch<HistoryEntry>(`/api/scan/history/${scanId}`),
+
+  getSystemStats: () => apiFetch<SystemStats>('/api/system/stats'),
+
+  getKnowledgeBase: () => apiFetch<{ entries: KnowledgeEntry[] }>('/api/knowledge'),
+
+  getAssets: () => apiFetch<{ assets: DiscoveredAsset[] }>('/api/assets'),
+
+  // Multipart upload -- can't go through apiFetch, which always sets
+  // Content-Type: application/json (the browser needs to set its own
+  // multipart boundary for FormData).
+  uploadCodebase: async (file: File): Promise<{ path: string; filename: string }> => {
+    const headers = new Headers()
+    if (API_KEY) headers.set('X-API-Key', API_KEY)
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch('/api/scan/upload-codebase', { method: 'POST', body: form, headers, credentials: 'include' })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        const body = await res.json()
+        detail = body.detail || detail
+      } catch {
+        // not JSON
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return res.json()
+  },
+
+  // May 404 if the scan's PoC/HTTP-evidence data isn't in the (in-memory,
+  // per-server-session) live state anymore — e.g. after a backend restart.
+  // Callers should treat that as "evidence unavailable", not an error to surface.
+  getPocReport: (scanId?: string) =>
+    apiFetch<PocReport>(`/api/scan/report/poc${scanId ? `?scan_id=${scanId}` : ''}`),
+
+  reportPdfUrl: (file?: string) => withApiKey(`/api/scan/report/latest${file ? `?file=${file}` : ''}`),
+  pocPdfUrl: (file?: string) => withApiKey(`/api/scan/report/poc/pdf${file ? `?file=${file}` : ''}`),
+  remediationPdfUrl: (file?: string) =>
+    withApiKey(`/api/scan/report/remediation/pdf${file ? `?file=${file}` : ''}`),
+
+  // ── Auth ──────────────────────────────────────────────────────────────
+  setupRequired: () => apiFetch<{ setup_required: boolean }>('/api/auth/setup-required'),
+
+  me: () => apiFetch<AuthUser>('/api/auth/me'),
+
+  login: (email: string, password: string) =>
+    apiFetch<AuthUser>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+
+  register: (email: string, name: string, password: string, inviteToken?: string) =>
+    apiFetch<AuthUser>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, name, password, invite_token: inviteToken || '' }),
+    }),
+
+  logout: () => apiFetch<{ message: string }>('/api/auth/logout', { method: 'POST' }),
+
+  updateProfile: (name: string) =>
+    apiFetch<AuthUser>('/api/auth/me', { method: 'PATCH', body: JSON.stringify({ name }) }),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<{ message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+
+  getInvite: (token: string) => apiFetch<{ email: string; role: Role }>(`/api/auth/invite/${token}`),
+
+  // ── Team management (admin only) ────────────────────────────────────────
+  listUsers: () => apiFetch<AuthUser[]>('/api/team/users'),
+
+  listInvites: () => apiFetch<InviteEntry[]>('/api/team/invites'),
+
+  createInvite: (email: string, role: Role) =>
+    apiFetch<InviteEntry>('/api/team/invite', { method: 'POST', body: JSON.stringify({ email, role }) }),
+
+  revokeInvite: (inviteId: string) =>
+    apiFetch<{ message: string }>(`/api/team/invites/${inviteId}`, { method: 'DELETE' }),
+
+  changeUserRole: (userId: string, role: Role) =>
+    apiFetch<AuthUser>(`/api/team/users/${userId}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
+
+  deactivateUser: (userId: string) =>
+    apiFetch<{ message: string }>(`/api/team/users/${userId}`, { method: 'DELETE' }),
+}
+
+export { ApiError }

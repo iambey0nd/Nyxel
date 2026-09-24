@@ -1,0 +1,2 @@
+[console_scripts]
+bot-evaluator = bot_evaluator.main:main

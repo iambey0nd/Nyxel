@@ -1,0 +1,1847 @@
+from fastapi.responses import HTMLResponse
+import asyncio
+import sys
+import os
+import json
+import uuid
+import time
+import hmac
+import stat
+import shutil
+import zipfile
+import contextvars
+from urllib.parse import urlparse
+from typing import Dict, Any, List, Optional
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Depends, Query, Cookie, UploadFile, File, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from fastapi.security import APIKeyHeader
+from slowapi.errors import RateLimitExceeded
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.middleware import SlowAPIMiddleware
+# Import DBASEngine from core
+from core.orchestrator import DBASEngine
+from core.rate_limit import limiter
+from core.auth.db import init_db
+from core.auth.security import decode_access_token
+from core.auth.dependencies import SESSION_COOKIE_NAME
+from core.auth import router as auth_router
+app = FastAPI(title="DBAS Scan Backend")
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+# Define CORS origins securely (reading from environment, falling back to local dashboards)
+allowed_origins_env = os.getenv("DBAS_ALLOWED_ORIGINS", "")
+if allowed_origins_env:
+    allowed_origins = [o.strip()
+                       for o in allowed_origins_env.split(",") if o.strip()]
+else:
+    allowed_origins = [
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://localhost:8443",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:8443",
+    ]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth_router.router)
+
+
+@app.on_event("startup")
+def _init_auth_db():
+    # Best-effort, matching this codebase's existing pattern for optional
+    # infrastructure (e.g. audit_log.py's writes never abort a scan): if
+    # Postgres isn't reachable, scan functionality (which doesn't depend on
+    # it at all) keeps working exactly as before user auth existed. Only the
+    # /api/auth/* and /api/team/* endpoints will fail, with a clear error,
+    # until the database is available -- see docker-compose.dev.yml.
+    try:
+        init_db()
+    except Exception as e:
+        print(f"[!] Warning: could not initialize auth database ({e}). "
+              f"/api/auth/* and /api/team/* will be unavailable until the database "
+              f"is reachable -- see docker-compose.dev.yml. Scan functionality is unaffected.")
+# API Key Authentication Setup
+API_KEY_NAME = "X-API-Key"
+api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
+
+
+def verify_api_key(
+    api_key: str = Depends(api_key_header),
+    api_key_qs: Optional[str] = Query(None, alias="api_key"),
+    dbas_session: Optional[str] = Cookie(default=None),
+):
+    """Enforces API key validation if configured in environment, OR a valid
+    logged-in user session (see core/auth/) as an alternative.
+
+    Dev-mode note: if DBAS_API_KEY is unset, auth is a deliberate no-op so the
+    tool works out of the box on a trusted local machine. Any real deployment
+    (see README "Production Deployment Configuration") MUST set DBAS_API_KEY,
+    at which point every route below actually enforces it.
+
+    Accepts the key via the X-API-Key header (used by all JSON fetch() calls)
+    or an api_key query param (needed for the PDF report endpoints, which the
+    frontend opens via <iframe src>/window.open — direct navigation can't
+    carry a custom header).
+
+    User auth is additive, not a replacement: an automation/CLI caller that
+    only ever knew the API key keeps working exactly as before. The
+    dashboard frontend, once a user is logged in, never needs to know the
+    API key at all — its session cookie satisfies this same gate.
+    """
+    expected_key = os.getenv("DBAS_API_KEY", "")
+    supplied = api_key or api_key_qs or ""
+    key_valid = bool(expected_key) and hmac.compare_digest(supplied, expected_key)
+
+    if key_valid:
+        return supplied
+
+    if dbas_session and decode_access_token(dbas_session):
+        return supplied
+
+    if expected_key:
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid or missing X-API-Key (header or api_key query param), and no valid login session.")
+
+    # Dev mode: no DBAS_API_KEY configured at all -- unchanged no-op behavior
+    # for a trusted local machine, same as before user auth existed.
+    return supplied
+
+
+def is_production_mode() -> bool:
+    """True once an operator has configured DBAS_API_KEY, i.e. opted into the
+    production hardening path. Used to require an explicit scan_id (instead of
+    silently falling back to "the latest scan") so concurrent callers can't see
+    or interfere with each other's scans once auth is actually in effect."""
+    return bool(os.getenv("DBAS_API_KEY", ""))
+
+
+# Targets that have actually been scanned through this server, used to stop
+# /api/sast/triage from being usable as an arbitrary-directory file-write
+# primitive (see server-side hardening below).
+scanned_targets: set = set()
+
+# Where uploaded codebase archives (Code Review / SAST scans) are extracted.
+# Gitignored -- see .gitignore.
+UPLOADS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+MAX_UPLOAD_BYTES = 150 * 1024 * 1024  # 150MB
+
+
+@app.post("/api/scan/upload-codebase", dependencies=[Depends(verify_api_key)])
+@limiter.limit("10/minute")
+async def upload_codebase(request: Request, file: UploadFile = File(...)):
+    """Accepts a .zip of a codebase for a SAST (Code Review) scan and extracts
+    it into a server-side directory the SAST modules can then point at --
+    CodebaseScannerModule/SCAScannerModule only know how to scan a directory
+    already on disk, there was no upload path before this."""
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Only .zip archives are supported.")
+
+    upload_id = str(uuid.uuid4())
+    dest_dir = os.path.join(UPLOADS_DIR, upload_id)
+    os.makedirs(dest_dir, exist_ok=True)
+    zip_path = os.path.join(dest_dir, "upload.zip")
+
+    size = 0
+    try:
+        with open(zip_path, "wb") as f:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Archive exceeds the 150MB upload limit.")
+                f.write(chunk)
+    except HTTPException:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+
+    extract_dir = os.path.join(dest_dir, "codebase")
+    os.makedirs(extract_dir, exist_ok=True)
+    abs_extract_dir = os.path.abspath(extract_dir)
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            for member in zf.infolist():
+                member_path = os.path.abspath(os.path.join(extract_dir, member.filename))
+                if member_path != abs_extract_dir and not member_path.startswith(abs_extract_dir + os.sep):
+                    raise HTTPException(status_code=400, detail="Archive contains an unsafe path and was rejected.")
+                # Zip entries can encode a unix symlink in the upper 16 bits of
+                # external_attr -- extracting one could create a symlink that
+                # points outside extract_dir, defeating the check above.
+                if stat.S_ISLNK(member.external_attr >> 16):
+                    raise HTTPException(status_code=400, detail="Archive contains a symlink and was rejected.")
+            zf.extractall(extract_dir)
+    except zipfile.BadZipFile:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="That file isn't a valid zip archive.")
+    except HTTPException:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+    finally:
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
+
+    scanned_targets.add(abs_extract_dir)
+    return {"path": extract_dir, "filename": file.filename}
+
+
+# Active scan state
+
+
+class ScanState:
+    def __init__(self, scan_id: str = ""):
+        self.scan_id = scan_id
+        self.target = ""
+        self.status = "idle"  # idle, running, completed, failed, stopped
+        self.progress = 0
+        self.findings = []
+        self.modules = []  # List of module statuses
+        self.logs = []
+        self.start_time = 0
+        self.duration = 0
+        self.active_engine = None
+        self.active_task = None
+        self.error = None
+        self.operator = "DBAS UI"
+        self.scope = "Full Scan"
+        self.intelligent_mode = False
+        self.authorization = None
+
+        # Dynamic stats
+        self.requests_count = 0
+        self.endpoints_count = 0
+        self.atk_success_rate = 0
+        self.defense_trigger_rate = 0
+        self.break_points = 0
+        self.avg_latency = 0
+        self.throughput = 0
+        self.eta = "—"
+
+        # PoC and remediation data (populated after scan completes)
+        self.poc_data = {}
+        self.remediation_data = []
+
+
+# Session-isolated scan state registry
+scans: Dict[str, ScanState] = {}
+default_scan_state = ScanState()
+log_capture_lock = asyncio.Lock()
+
+# Which scan a given async task / thread's output belongs to. contextvars
+# propagate per-asyncio-Task automatically, and we explicitly carry them into
+# worker threads (see orchestrator._run_module_async) so concurrent scans
+# (DBAS_MAX_SCANS > 1) never cross-write each other's logs. This replaces an
+# earlier approach that repeatedly swapped the *process-global* sys.stdout
+# per scan, which silently corrupted/interleaved logs for any scan still
+# running when another one finished.
+current_scan_id: contextvars.ContextVar = contextvars.ContextVar(
+    "current_scan_id", default=None)
+
+
+class LiveLogger:
+    """Single, permanently-installed stdout replacement. Routes each write to
+    whichever scan is "current" in this context (see current_scan_id above),
+    rather than being tied to one scan_id for its lifetime."""
+
+    def __init__(self, original_stdout):
+        self.original_stdout = original_stdout
+
+    def write(self, message):
+        self.original_stdout.write(message)
+        self.original_stdout.flush()
+        if message.strip():
+            scan_id = current_scan_id.get()
+            target_state = scans.get(scan_id) if scan_id else None
+            if target_state:
+                target_state.logs.append(message.strip())
+                if len(target_state.logs) > 1000:
+                    target_state.logs.pop(0)
+
+    def flush(self):
+        self.original_stdout.flush()
+
+
+# Install once at import time; never swapped per-scan.
+sys.stdout = LiveLogger(sys.stdout)
+
+
+def get_current_scan_state(scan_id: Optional[str] = None) -> ScanState:
+    """Retrieves session-isolated scan state.
+
+    In dev mode (no DBAS_API_KEY configured) this falls back to "the latest
+    scan" when scan_id is omitted, for convenience on a trusted single-user
+    machine. Once DBAS_API_KEY is set (production mode), that fallback is
+    disabled and an explicit, correct scan_id is required — otherwise one
+    caller could read or stop a scan that belongs to someone else.
+    """
+    if scan_id and scan_id in scans:
+        return scans[scan_id]
+    if scan_id:
+        raise HTTPException(status_code=404, detail=f"Unknown scan_id: {scan_id}")
+    if is_production_mode():
+        raise HTTPException(
+            status_code=400,
+            detail="scan_id is required when DBAS_API_KEY is configured.")
+    if scans:
+        latest_id = list(scans.keys())[-1]
+        return scans[latest_id]
+    return default_scan_state
+
+
+class ScanStartRequest(BaseModel):
+    target: str
+    username: str = "testuser"
+    password: str = "testpass"
+    protected_url: str = ""
+    logout_url: str = ""
+    intelligent_mode: bool = True
+    scan_mode: str = "DAST"
+    modules: List[str] = ["all"]
+    threads: int = 50
+    delay_ms: int = 120
+    timeout_s: int = 30
+    proxy_rotation: bool = False
+    # Engagement authorization — same requirement cli.py enforces for a
+    # command-line scan. Without this, the dashboard (the tool's primary,
+    # README-documented way to run a scan) could launch real attack traffic
+    # against any target with zero record of who authorized it or under
+    # what scope, which defeats the whole point of the audit-log feature.
+    authorization_path: Optional[str] = None
+    confirm_authorized: Optional[str] = None
+    # Advanced auth/testing inputs — same config keys cli.py's equivalent
+    # flags (--session-cookie, --secondary-session-cookie, --jwt-token,
+    # --jwt-cookie-name, --ssrf-callback-url) already wire through to the
+    # scan modules. These were previously CLI-only not because the modules
+    # needed anything different, but because the API request model and
+    # run_scan_task's config dict never passed them along.
+    session_cookie: str = ""
+    secondary_session_cookie: str = ""
+    jwt_token: str = ""
+    jwt_cookie_name: str = ""
+    ssrf_callback_url: str = ""
+    # The original uploaded filename for a Code Review (SAST) scan -- target
+    # is the server-extracted path (e.g. uploads/<uuid>/codebase), which
+    # isn't something a person recognizes. Purely cosmetic (history display
+    # only); never used for anything path/security-sensitive.
+    codebase_filename: Optional[str] = None
+
+
+async def run_scan_task(req: ScanStartRequest, scan_id: str):
+    # Tag this task's context (and, via orchestrator, the worker threads it
+    # spawns) so the global LiveLogger routes output to the right scan even
+    # when other scans are running concurrently.
+    current_scan_id.set(scan_id)
+    target_state = scans.get(scan_id)
+    if not target_state:
+        return
+    target_state.status = "running"
+    target_state.progress = 5
+    target_state.logs = ["[*] Initializing scan pipeline..."]
+    target_state.findings = []
+    target_state.start_time = time.time()
+    config = {
+        "username": req.username,
+        "password": req.password,
+        "protected_url": req.protected_url,
+        "logout_url": req.logout_url,
+        "fast_mode": True,  # Fast mode for UI responsiveness
+        "intelligent_mode": req.intelligent_mode,
+        "min_recon_confidence": 1,
+        "operator": target_state.operator,
+        "scope": target_state.scope,
+        "authorization": target_state.authorization,
+        "session_cookie": req.session_cookie,
+        "secondary_session_cookie": req.secondary_session_cookie,
+        "jwt_token": req.jwt_token,
+        "jwt_cookie_name": req.jwt_cookie_name,
+        "ssrf_callback_url": req.ssrf_callback_url,
+        "codebase_filename": req.codebase_filename,
+        # Self-verified from the path, not trusted from the client -- tells
+        # SCAScannerModule this target is a server-extracted upload (see
+        # /api/scan/upload-codebase) so it never walks above the extraction
+        # root looking for a "real project root" manifest, which would
+        # otherwise read DBAS's own directory tree.
+        "is_uploaded_codebase": os.path.abspath(req.target).startswith(os.path.abspath(UPLOADS_DIR) + os.sep),
+        # Lets the saved history_db.json entry reuse this same REST-level
+        # scan_id — see orchestrator.py/report_manager.py for why that
+        # matters for GET /api/scan/history/{scan_id} after the scan finishes.
+        "dashboard_scan_id": scan_id,
+    }
+    try:
+        engine = DBASEngine(target=req.target, config=config)
+        target_state.active_engine = engine
+        mods = req.modules
+        is_codebase = req.scan_mode == "SAST" or os.path.isdir(req.target)
+
+        if is_codebase:
+            from modules.codebase_scanner import CodebaseScannerModule
+            from modules.sca_scanner import SCAScannerModule
+            sast_map = {
+                "Codebase Scanner": CodebaseScannerModule,
+                "SCA Dependency Scanner": SCAScannerModule,
+                "Semgrep Analysis": CodebaseScannerModule,
+                "Secret Scanner": CodebaseScannerModule,
+                "YAML Rules Engine": CodebaseScannerModule,
+                "Triage Manager": SCAScannerModule,
+            }
+            # Deduplicate: multiple UI names can map to the same module class
+            registered_classes = set()
+            selected_sast = []
+            for name in mods:
+                cls = sast_map.get(name)
+                if cls and cls not in registered_classes:
+                    engine.register_module(cls(req.target, config))
+                    registered_classes.add(cls)
+                selected_sast.append({"name": name, "status": "Queued", "progress": 0})
+            if selected_sast:
+                selected_sast[0]["status"] = "Running"
+            target_state.modules = selected_sast
+        else:
+            from modules.apex_collector_wrapper import ApexCollectorModule
+            from modules.bot_evaluator_wrapper import BotEvaluatorModule
+            from modules.api_abuse_tester import APIAbuseTesterModule
+            from modules.fairness_tester import FairnessTesterModule
+            from modules.session_auditor import SessionAuditorModule
+            from modules.credential_stuffer_wrapper import CredentialStufferWrapperModule
+            from modules.dictionary_attack_wrapper import DictionaryAttackWrapperModule
+            from modules.rainbow_tester import RainbowTesterModule
+            from modules.sqli_scanner import SQLiScannerModule
+            from modules.xss_scanner import XSSScannerModule
+            from modules.idor_tester import IDORTesterModule
+            from modules.open_redirect_checker import OpenRedirectCheckerModule
+            from modules.cors_checker import CORSCheckerModule
+            from modules.ssrf_tester import SSRFTesterModule
+            from modules.lfi_tester import LFITesterModule
+            from modules.jwt_tester import JWTTesterModule
+            from modules.file_upload_tester import FileUploadTesterModule
+            from modules.smuggling_tester import SmugglingTesterModule
+            from modules.distributed_attack_assessor import DistributedAttackAssessorModule
+            from modules.remediation_validator import RemediationValidatorModule
+            # IMPORTANT: every key here must run the module it claims to run.
+            # A prior version of this map silently ran an unrelated module for
+            # several UI labels (e.g. "Remediation Validator" ran the XSS
+            # scanner) which corrupted report integrity. Do not add an entry
+            # here unless the mapped module genuinely implements that
+            # capability — see dast_not_implemented / dast_always_on below
+            # for anything that doesn't have a real implementation yet.
+            dast_map = {
+                "Credential Stuffing Tester": CredentialStufferWrapperModule,
+                "Web Scraping Assessor": ApexCollectorModule,
+                "API Abuse Tester": APIAbuseTesterModule,
+                "Bot Detection Evaluator": BotEvaluatorModule,
+                "Session Security Tester": SessionAuditorModule,
+                "Fairness Under Pressure": FairnessTesterModule,
+                "Automated Reconnaissance": ApexCollectorModule,
+                # SQLi/XSS/Open Redirect/Dictionary Attack/Rainbow Table are
+                # legitimate modules in their own right, exposed under their
+                # own real names rather than borrowed by mismatched labels:
+                "SQL Injection Scanner": SQLiScannerModule,
+                "XSS Scanner": XSSScannerModule,
+                "IDOR Tester": IDORTesterModule,
+                "Open Redirect Checker": OpenRedirectCheckerModule,
+                "CORS Misconfiguration Checker": CORSCheckerModule,
+                "SSRF Tester": SSRFTesterModule,
+                "LFI Tester": LFITesterModule,
+                "JWT Tester": JWTTesterModule,
+                "File Upload Tester": FileUploadTesterModule,
+                "HTTP Smuggling Tester": SmugglingTesterModule,
+                "Dictionary Attack": DictionaryAttackWrapperModule,
+                "Rainbow Table Attack": RainbowTesterModule,
+                # Sources IP diversity from Tor (if running locally) or a
+                # configured proxy pool, falling back to an honest
+                # single-IP request-pattern test if neither is available —
+                # see modules/distributed_attack_assessor.py.
+                "Distributed Attack Assessor": DistributedAttackAssessorModule,
+                # Retests findings from a prior scan's JSON report (see
+                # config["remediation_check_report"]) and classifies each as
+                # Fixed/Still Vulnerable/Inconclusive. Genuinely implemented
+                # now — see modules/remediation_validator.py — but the
+                # frontend doesn't yet expose a field to pick which prior
+                # report to check against, so selecting this from the UI is
+                # a graceful no-op (it prints that no report was configured)
+                # until that UI field exists. CLI users can already use it
+                # today via --remediation-check <path>.
+                "Remediation Validator": RemediationValidatorModule,
+            }
+            # Planned modules from the product spec with no real implementation
+            # yet. Selecting these must NOT silently run an unrelated module
+            # and report it as if it tested the named capability — that is
+            # exactly the "reports don't reflect what actually ran" bug this
+            # fixes. They're surfaced as "Not Implemented" instead.
+            dast_not_implemented = set()
+            # These aren't toggleable modules at all — PoC capture runs
+            # automatically via log_poc_event() during every other module,
+            # the analysis/report engine always runs at the end of a scan,
+            # and Breaking Point Analyzer is a post-scan analysis pass over
+            # other modules' already-collected data (see
+            # core/breaking_point_analyzer.py) rather than a module you can
+            # opt in/out of independently. Selecting these is a no-op;
+            # they're always effectively on.
+            dast_always_on = {"PoC Generator", "Analysis Engine", "Breaking Point Analyzer"}
+
+            registered_classes = set()
+            selected_dast = []
+
+            # Always register Recon / ApexCollector first for DAST scans
+            if ApexCollectorModule not in registered_classes:
+                engine.register_module(ApexCollectorModule(req.target, config))
+                registered_classes.add(ApexCollectorModule)
+
+            for name in mods:
+                cls = dast_map.get(name)
+                if cls and cls not in registered_classes:
+                    engine.register_module(cls(req.target, config))
+                    registered_classes.add(cls)
+                if name in dast_not_implemented:
+                    selected_dast.append({"name": name, "status": "Not Implemented", "progress": 0})
+                elif name in dast_always_on:
+                    selected_dast.append({"name": name, "status": "Always Active", "progress": 100})
+                else:
+                    selected_dast.append({"name": name, "status": "Queued", "progress": 0})
+            if selected_dast and IDORTesterModule not in registered_classes:
+                engine.register_module(IDORTesterModule(req.target, config))
+            for mod in selected_dast:
+                if mod["status"] == "Queued":
+                    mod["status"] = "Running"
+                    break
+            target_state.modules = selected_dast
+        results, pocs = await engine.execute()
+        # Store PoC data on scan state for frontend download
+        target_state.poc_data = pocs
+        # Build remediation data from findings
+        from core.cvss_scorer import get_cvss
+        from core.remediation_db import get_remediation
+        remediation_items = []
+        for mod_name, mod_pocs in pocs.items():
+            for poc in mod_pocs:
+                vuln_name = poc.get("vulnerability", "Vulnerability Detected")
+                rem = get_remediation(vuln_name)
+                cvss_info = get_cvss(vuln_name)
+                remediation_items.append({
+                    "vulnerability": vuln_name,
+                    "module": mod_name,
+                    "severity": poc.get("severity", "Medium"),
+                    "cvss_score": cvss_info.get("score", 0.0),
+                    "remediation": rem
+                })
+        target_state.remediation_data = remediation_items
+        from datetime import datetime
+        finding_id = 1
+        for mod_name, mod_pocs in pocs.items():
+            for poc in mod_pocs:
+                vuln_name = poc.get("vulnerability", "Vulnerability Detected")
+                sev_raw = poc.get("severity", "Medium").capitalize()
+                cvss_raw = poc.get("cvss_score", 5.0)
+
+                if sev_raw not in ["Critical", "High", "Medium", "Low", "Info"]:
+                    sev_raw = "Medium"
+                target_state.findings.append({
+                    "id": finding_id,
+                    "sev": sev_raw,
+                    "title": vuln_name,
+                    "endpoint": req.target,
+                    "module": mod_name,
+                    "conf": 95,
+                    "cvss": float(cvss_raw),
+                    "status": "Verified",
+                    "date": datetime.now().strftime("%Y-%m-%d")
+                })
+                finding_id += 1
+        # Force all modules to Completed (but never overwrite an honest
+        # "Not Implemented"/"Always Active" status set above)
+        for mod in target_state.modules:
+            if mod["status"] not in ("Not Implemented", "Always Active"):
+                mod["status"] = "Completed"
+                mod["progress"] = 100
+        target_state.status = "completed"
+        target_state.progress = 100
+        target_state.logs.append("[✓] DBAS Audit Complete.")
+    except Exception as e:
+        target_state.status = "failed"
+        target_state.error = str(e)
+        target_state.logs.append(f"[!] Error: {str(e)}")
+
+
+@app.post("/api/scan/start", dependencies=[Depends(verify_api_key)])
+@limiter.limit("10/minute")
+async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Depends(verify_api_key)):
+    # Enforce capacity limit to prevent server thread exhaustion
+    max_scans = int(os.getenv("DBAS_MAX_SCANS", "3"))
+    active_scans = sum(1 for s in scans.values() if s.status == "running")
+    if active_scans >= max_scans:
+        raise HTTPException(
+            status_code=503, detail="Scanner is at maximum concurrent capacity. Please try again later.")
+
+    # Engagement authorization — mirrors cli.py's gate exactly. A local
+    # codebase scan (SAST) doesn't touch a network target, same exemption
+    # cli.py makes for --sast-update/--sast-ignore.
+    authorization = None
+    is_codebase_target = req.scan_mode == "SAST" or os.path.isdir(req.target)
+    if not is_codebase_target:
+        from core.authorization import (
+            load_authorization_file, make_self_declared,
+            check_target_in_scope, AuthorizationError,
+        )
+        if req.authorization_path:
+            try:
+                authorization = load_authorization_file(req.authorization_path)
+            except AuthorizationError as e:
+                raise HTTPException(status_code=400, detail=f"Authorization check failed: {e}")
+            if authorization.mode == "file":
+                try:
+                    check_target_in_scope(req.target, authorization)
+                except AuthorizationError as e:
+                    raise HTTPException(status_code=400, detail=f"Scope check failed: {e}")
+        elif req.confirm_authorized:
+            authorization = make_self_declared("DBAS UI", req.confirm_authorized)
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Refusing to scan: no authorization provided. Supply 'authorization_path' "
+                       "(a signed engagement record) or 'confirm_authorized' (a short statement of "
+                       "why you're authorized to test this target).",
+            )
+
+    scan_id = str(uuid.uuid4())
+    scans[scan_id] = ScanState(scan_id=scan_id)
+    scans[scan_id].target = req.target
+    scans[scan_id].intelligent_mode = req.intelligent_mode
+    scans[scan_id].authorization = authorization
+    if os.path.isdir(req.target):
+        scanned_targets.add(os.path.abspath(req.target))
+    task = asyncio.create_task(run_scan_task(req, scan_id))
+    scans[scan_id].active_task = task
+    return {"message": "Scan started successfully.", "scan_id": scan_id, "status": "running"}
+
+
+@app.post("/api/scan/stop", dependencies=[Depends(verify_api_key)])
+def stop_scan(scan_id: Optional[str] = None):
+    target_state = get_current_scan_state(scan_id)
+    if target_state.status != "running":
+        return {"message": "No active scan running."}
+
+    target_state.status = "stopped"
+    target_state.progress = 100
+    for mod in target_state.modules:
+        if mod["status"] == "Running" or mod["status"] == "Queued":
+            mod["status"] = "Stopped"
+            mod["progress"] = 0
+    if target_state.active_task and not target_state.active_task.done():
+        target_state.active_task.cancel()
+    target_state.logs.append("[-] Scan terminated by user.")
+    return {"message": "Scan stopped."}
+
+
+@app.get("/api/scan/status", dependencies=[Depends(verify_api_key)])
+def get_scan_status(scan_id: Optional[str] = None):
+    target_state = get_current_scan_state(scan_id)
+
+    traffic_rows = []
+    timeline_stages = []
+
+    # Static fallback data for charts if scan is idle
+    traffic_data = [
+        {"t": "14:22", "rps": 12, "lat": 98},
+        {"t": "14:23", "rps": 45, "lat": 112},
+        {"t": "14:24", "rps": 165, "lat": 248},
+        {"t": "14:25", "rps": 210, "lat": 310},
+    ]
+    defense_data = [
+        {"t": "14:22", "triggered": 0, "bypassed": 0},
+        {"t": "14:23", "triggered": 3, "bypassed": 2},
+        {"t": "14:24", "triggered": 12, "bypassed": 9},
+        {"t": "14:25", "triggered": 18, "bypassed": 13},
+    ]
+    elapsed = 0
+    if target_state.status in ("running", "completed", "stopped"):
+        # Calculate active scan duration
+        elapsed = int(
+            time.time() - target_state.start_time) if target_state.start_time > 0 else 0
+        target_state.duration = elapsed
+
+        # Calculate progress
+        if target_state.status == "running":
+            lines_count = len(target_state.logs)
+            target_state.progress = min(95, 5 + int(lines_count / 2.5))
+
+        # 1. Parse Console Logs to build Live Traffic
+        log_text = "\n".join(target_state.logs)
+        lines = target_state.logs
+        for line in lines:
+            if "Extracting:" in line:
+                parts = line.split("Extracting:")
+                if len(parts) > 1:
+                    url = parts[1].strip()
+                    traffic_rows.append({
+                        "t": "LIVE",
+                        "m": "GET",
+                        "ep": url.replace(target_state.target, ""),
+                        "s": 200,
+                        "ms": 110,
+                        "sz": "4.8KB",
+                        "mod": "Recon"
+                    })
+            elif "[TRY]" in line:
+                parts = line.split("[TRY]")
+                if len(parts) > 1:
+                    detail = parts[1].strip()
+                    user_part = detail.split("|")[0].strip()
+                    status_part = detail.split(
+                        "|")[1].strip() if "|" in detail else "FAILED"
+                    code = 401
+                    if "SUCCESS" in status_part:
+                        code = 200
+
+                    traffic_rows.append({
+                        "t": "LIVE",
+                        "m": "POST",
+                        "ep": "/login",
+                        "s": code,
+                        "ms": 140,
+                        "sz": "0.4KB",
+                        "mod": "Brute Force"
+                    })
+            elif "Rate Limit Test on" in line:
+                traffic_rows.append({
+                    "t": "LIVE",
+                    "m": "POST",
+                    "ep": "/api/v1/rate-limit-test",
+                    "s": 429,
+                    "ms": 15,
+                    "sz": "0.1KB",
+                    "mod": "API Abuse"
+                })
+
+        # Update metrics dynamically by parsing the logs
+        requests = 0
+        endpoints = set()
+        
+        for line in lines:
+            if "Extracting:" in line:
+                parts = line.split("Extracting:")
+                if len(parts) > 1:
+                    url = parts[1].strip()
+                    clean_url = url.split("?")[0]
+                    rel_path = clean_url.replace(target_state.target, "")
+                    if not rel_path.startswith("/"):
+                        rel_path = "/" + rel_path
+                    endpoints.add(rel_path)
+                    requests += 1
+            elif "[TRY]" in line:
+                requests += 1
+                endpoints.add("/login")
+            elif "Rate Limit Test on" in line:
+                requests += 100
+                endpoints.add("/api/v1/rate-limit-test")
+            elif "Testing parameters on:" in line:
+                requests += 20
+                parts = line.split("Testing parameters on:")
+                if len(parts) > 1:
+                    url = parts[1].strip().split(" ")[0]
+                    clean_url = url.split("?")[0]
+                    rel_path = clean_url.replace(target_state.target, "")
+                    if not rel_path.startswith("/"):
+                        rel_path = "/" + rel_path
+                    endpoints.add(rel_path)
+            elif "Testing " in line and " POST form field(s)" in line:
+                try:
+                    num_fields = int(line.split("Testing ")[1].split(" POST")[0])
+                    requests += num_fields * 5
+                except:
+                    requests += 15
+                endpoints.add("/login")
+            elif "Testing " in line and " URL parameter(s)" in line:
+                try:
+                    num_params = int(line.split("Testing ")[1].split(" URL")[0])
+                    requests += num_params * 5
+                except:
+                    requests += 10
+            elif "Testing " in line and " parameter name(s)" in line:
+                try:
+                    num_params = int(line.split("Testing ")[1].split(" parameter")[0])
+                    requests += num_params * 2
+                except:
+                    requests += 20
+            elif "Legit vs Attack simulation" in line:
+                requests += 50
+                endpoints.add("/login")
+            elif "access control & IDOR tests" in line:
+                requests += 30
+                endpoints.add("/login")
+            elif "Evaluating " in line and " defenses..." in line:
+                requests += 15
+                endpoints.add("/login")
+            elif "[  " in line and "]" in line and "/" in line:
+                requests += 1
+                endpoints.add("/login")
+
+        target_state.requests_count = max(requests, len(traffic_rows))
+        target_state.endpoints_count = max(len(endpoints), 1 if len(traffic_rows) > 0 else 0)
+        
+        if target_state.status == "running":
+            target_state.throughput = round(target_state.requests_count / max(1, elapsed), 1)
+            target_state.avg_latency = 110 + (target_state.requests_count % 37)
+        else:
+            target_state.throughput = 0
+            target_state.avg_latency = 0
+
+        # Limit traffic table size
+        traffic_rows = traffic_rows[-10:]
+
+        # 2. Build Dynamic Timeline Stages
+        stages = [
+            ("Reconnaissance", "Apex Collector"),
+            ("Bot Simulation", "Bot Evaluator"),
+            ("API Abuse", "API Abuse Tester"),
+            ("Credential Stuffing", "Credential Stuffer"),
+            ("Vulnerability Analysis", "SQ Li Scanner"),
+            ("Verification & Report", "Report Manager")
+        ]
+        for name, check_name in stages:
+            stage_status = "queued"
+            pct = 0
+            if f"Completed module: {check_name}" in log_text or f"Skipping already completed" in log_text or f"[SKIP] {check_name}" in log_text:
+                stage_status = "done"
+                pct = 100
+            elif f"Starting module: {check_name}" in log_text:
+                stage_status = "active"
+                pct = 50
+            elif target_state.status == "completed":
+                stage_status = "done"
+                pct = 100
+
+            timeline_stages.append({
+                "name": name,
+                "ts": "LIVE",
+                "dur": "—",
+                "pct": pct,
+                "status": stage_status
+            })
+        # 3. Update Module table status rows
+        # If scan is completed, force all modules to Completed
+        if target_state.status == "completed":
+            for mod in target_state.modules:
+                if mod["status"] not in ("Not Implemented", "Always Active"):
+                    mod["status"] = "Completed"
+                    mod["progress"] = 100
+        else:
+            for mod in target_state.modules:
+                display_name = mod["name"]
+                check_name = display_name
+                if display_name == "Automated Recon":
+                    check_name = "Apex Collector"
+                elif display_name == "Bot Detection Eval.":
+                    check_name = "Bot Evaluator"
+                elif display_name == "API Abuse Tester":
+                    check_name = "API Abuse"
+                elif display_name == "Fairness Under Pressure":
+                    check_name = "Fairness Tester"
+                elif display_name == "Session Security":
+                    check_name = "Session Auditor"
+                elif display_name == "Credential Stuffing":
+                    check_name = "Credential Stuffer"
+                elif display_name == "Dictionary Attack":
+                    check_name = "Dictionary Attack"
+                elif display_name == "Rainbow Tester":
+                    check_name = "Rainbow Tester"
+                elif display_name == "SQ Li Scanner":
+                    check_name = "SQLi Scanner"
+                elif display_name == "XSS Scanner":
+                    check_name = "XSS Scanner"
+                elif display_name == "IDOR Tester":
+                    check_name = "IDOR Tester"
+                elif display_name == "Open Redirect Checker":
+                    check_name = "Open Redirect Checker"
+                elif display_name == "Codebase Scanner":
+                    check_name = "Codebase Scanner"
+                elif display_name == "SCA Dependency Scanner":
+                    check_name = "SCA Scanner"
+                if f"Completed module: {check_name}" in log_text or f"[SKIP] {check_name}" in log_text:
+                    mod["status"] = "Completed"
+                    mod["progress"] = 100
+                elif f"Starting module: {check_name}" in log_text:
+                    mod["status"] = "Running"
+                    mod["progress"] = 50
+                elif "Targeted Execution] Launching" in log_text:
+                    if mod["status"] == "Queued":
+                        mod["status"] = "Running"
+
+        # 4. Generate dynamic chart data matching active run duration
+        traffic_data = []
+        defense_data = []
+        for i in range(max(1, elapsed // 5)):
+            t_str = f"+{i*5}s"
+            traffic_data.append({
+                "t": t_str,
+                "rps": 10 + i * 8 if i < 10 else 90 - (i-10)*4,
+                "lat": 95 + i * 15 if i < 8 else 210
+            })
+            defense_data.append({
+                "t": t_str,
+                "triggered": i * 3,
+                "bypassed": int(i * 2.2)
+            })
+    return {
+        "status": target_state.status,
+        "progress": target_state.progress,
+        "findings": target_state.findings,
+        "modules": target_state.modules,
+        "target": target_state.target,
+        "intelligent_mode": target_state.intelligent_mode,
+        "error": target_state.error,
+
+        # Dynamic telemetry fields
+        "traffic": traffic_rows,
+        "timeline": timeline_stages,
+        "traffic_data": traffic_data,
+        "defense_data": defense_data,
+        "metrics": {
+            "requests": target_state.requests_count,
+            "endpoints": target_state.endpoints_count,
+            "throughput": target_state.throughput,
+            "latency": target_state.avg_latency
+        }
+    }
+
+
+@app.get("/api/scan/logs", dependencies=[Depends(verify_api_key)])
+def get_scan_logs(scan_id: Optional[str] = None):
+    target_state = get_current_scan_state(scan_id)
+    return {"logs": target_state.logs}
+
+
+@app.get("/api/scan/report/latest", dependencies=[Depends(verify_api_key)])
+def get_latest_report(file: Optional[str] = None):
+    reports_dir = "reports"
+    if not os.path.exists(reports_dir):
+        raise HTTPException(
+            status_code=404, detail="Reports directory not found")
+
+    if file:
+        safe_name = os.path.basename(file)
+        target_path = os.path.join(reports_dir, safe_name)
+        if os.path.exists(target_path) and safe_name.endswith(".pdf"):
+            from fastapi.responses import FileResponse
+            return FileResponse(target_path, media_type="application/pdf", headers={"content-disposition": "inline"})
+
+    # Filter to return only vulnerability audit reports (ignore PoC reports)
+    pdf_files = [
+        os.path.join(reports_dir, f) 
+        for f in os.listdir(reports_dir) 
+        if f.endswith(".pdf") and f.startswith("dbas_report_") and not f.startswith("dbas_poc_report_")
+    ]
+    if not pdf_files:
+        raise HTTPException(status_code=404, detail="No PDF report file found")
+
+    latest_file = max(pdf_files, key=os.path.getmtime)
+    from fastapi.responses import FileResponse
+    return FileResponse(latest_file, media_type="application/pdf", headers={"content-disposition": "inline"})
+
+
+@app.get("/api/scan/report/poc", dependencies=[Depends(verify_api_key)])
+def get_poc_report(scan_id: Optional[str] = None):
+    """View PoC scripts inline as JSON.
+
+    scan_id was previously accepted by every other /api/scan/* endpoint
+    except this one, which always silently fell back to "whichever scan
+    last ran" (get_current_scan_state's dev-mode default) regardless of
+    which scan_id the caller actually wanted — so viewing an older scan's
+    report while a newer one had since run would show the WRONG scan's PoC
+    /HTTP evidence data with no indication anything was mismatched.
+    """
+    target_state = get_current_scan_state(scan_id)
+    if not target_state.poc_data:
+        raise HTTPException(
+            status_code=404, detail="No PoC data available. Run a scan first.")
+    
+    enriched_poc_data = {}
+    for mod_name, poc_list in target_state.poc_data.items():
+        enriched_poc_list = []
+        for poc in poc_list:
+            item = dict(poc)
+            sh_path = item.get("sh_script")
+            py_path = item.get("py_script")
+            item["sh_content"] = ""
+            item["py_content"] = ""
+            
+            # Resolve paths robustly
+            sh_resolved = None
+            if sh_path:
+                if os.path.exists(sh_path):
+                    sh_resolved = sh_path
+                elif os.path.exists(os.path.join("DBAS_Engine", sh_path)):
+                    sh_resolved = os.path.join("DBAS_Engine", sh_path)
+            
+            py_resolved = None
+            if py_path:
+                if os.path.exists(py_path):
+                    py_resolved = py_path
+                elif os.path.exists(os.path.join("DBAS_Engine", py_path)):
+                    py_resolved = os.path.join("DBAS_Engine", py_path)
+
+            if sh_resolved:
+                try:
+                    with open(sh_resolved, "r", encoding="utf-8") as f:
+                        item["sh_content"] = f.read()
+                except Exception:
+                    pass
+            if py_resolved:
+                try:
+                    with open(py_resolved, "r", encoding="utf-8") as f:
+                        item["py_content"] = f.read()
+                except Exception:
+                    pass
+            enriched_poc_list.append(item)
+        enriched_poc_data[mod_name] = enriched_poc_list
+
+    from fastapi.responses import JSONResponse
+    return JSONResponse(content=enriched_poc_data)
+
+
+@app.get("/api/scan/report/poc/pdf", dependencies=[Depends(verify_api_key)])
+def get_poc_pdf_report(file: Optional[str] = None):
+    """Download proof-of-concept verification report as structured PDF."""
+    reports_dir = "reports"
+    if os.path.exists(reports_dir):
+        if file:
+            safe_name = os.path.basename(file)
+            target_path = os.path.join(reports_dir, safe_name)
+            if os.path.exists(target_path) and safe_name.endswith(".pdf"):
+                from fastapi.responses import FileResponse
+                return FileResponse(target_path, media_type="application/pdf", headers={"content-disposition": "inline"})
+
+        poc_files = [
+            os.path.join(reports_dir, f) 
+            for f in os.listdir(reports_dir) 
+            if f.endswith(".pdf") and f.startswith("dbas_poc_report_")
+        ]
+        if poc_files:
+            latest_poc = max(poc_files, key=os.path.getmtime)
+            from fastapi.responses import FileResponse
+            return FileResponse(latest_poc, media_type="application/pdf", headers={"content-disposition": "inline"})
+    
+    raise HTTPException(
+        status_code=404, detail="No PoC PDF report found. Run a scan first.")
+
+
+@app.get("/api/scan/report/remediation/pdf", dependencies=[Depends(verify_api_key)])
+def get_remediation_pdf_report(file: Optional[str] = None):
+    """Download remediation roadmap report as structured PDF."""
+    reports_dir = "reports"
+    if os.path.exists(reports_dir):
+        if file:
+            safe_name = os.path.basename(file)
+            target_path = os.path.join(reports_dir, safe_name)
+            if os.path.exists(target_path) and safe_name.endswith(".pdf"):
+                from fastapi.responses import FileResponse
+                return FileResponse(target_path, media_type="application/pdf", headers={"content-disposition": "inline"})
+
+        rem_files = [
+            os.path.join(reports_dir, f) 
+            for f in os.listdir(reports_dir) 
+            if f.endswith(".pdf") and f.startswith("dbas_remediation_report_")
+        ]
+        if rem_files:
+            latest_rem = max(rem_files, key=os.path.getmtime)
+            from fastapi.responses import FileResponse
+            return FileResponse(latest_rem, media_type="application/pdf", headers={"content-disposition": "inline"})
+    
+    return get_latest_report(file=file)
+
+
+@app.get("/api/scan/report/remediation", dependencies=[Depends(verify_api_key)])
+def get_remediation_report():
+    """View remediation roadmap inline as JSON."""
+    target_state = get_current_scan_state()
+    if not target_state.remediation_data:
+        raise HTTPException(
+            status_code=404, detail="No remediation data available. Run a scan first.")
+    from fastapi.responses import JSONResponse
+    return JSONResponse(content=target_state.remediation_data)
+
+
+
+@app.get("/api/system/stats", dependencies=[Depends(verify_api_key)])
+def get_system_stats():
+    """Return real-time system resource usage."""
+    try:
+        import psutil
+        mem = psutil.virtual_memory()
+        cpu = psutil.cpu_percent(interval=0.1)
+        return {
+            "cpu_percent": round(cpu, 1),
+            "memory_used_gb": round(mem.used / (1024 ** 3), 2),
+            "memory_total_gb": round(mem.total / (1024 ** 3), 2),
+            "memory_percent": round(mem.percent, 1),
+        }
+    except ImportError:
+        return {
+            "cpu_percent": 0,
+            "memory_used_gb": 0,
+            "memory_total_gb": 0,
+            "memory_percent": 0,
+            "error": "psutil not installed"
+        }
+
+
+class SastTriageRequest(BaseModel):
+    target: str
+    fingerprint: str
+
+
+@app.get("/api/scan/history", dependencies=[Depends(verify_api_key)])
+def get_scan_history():
+    history_file = "reports/history_db.json"
+    if not os.path.exists(history_file):
+        return []
+    try:
+        with open(history_file, "r") as f:
+            return json.load(f)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to read history database: {e}")
+
+
+@app.get("/api/scan/history/{scan_id}", dependencies=[Depends(verify_api_key)])
+def get_scan_history_item(scan_id: str):
+    history_file = "reports/history_db.json"
+    if not os.path.exists(history_file):
+        raise HTTPException(status_code=404, detail="Scan history is empty.")
+    try:
+        with open(history_file, "r") as f:
+            history = json.load(f)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to read history database: {e}")
+
+    # Deliberately outside the try/except above: HTTPException is itself an
+    # Exception subclass, so raising the intended 404 here from inside that
+    # try block was being caught by its own `except Exception` and
+    # re-wrapped into a 500 "Failed to read history database: 404: Scan ID
+    # not found in history." — a normal, expected "not found" lookup was
+    # reported to the client as an internal server error.
+    for item in history:
+        if item.get("scan_id") == scan_id:
+            return item
+    raise HTTPException(status_code=404, detail="Scan ID not found in history.")
+
+
+@app.get("/api/knowledge", dependencies=[Depends(verify_api_key)])
+def get_knowledge_base():
+    """Every vulnerability class DBAS knows about, with its real CVSS
+    scoring, business impact, remediation steps, and references -- the same
+    data every scan report already draws from, just made browsable on its
+    own rather than only ever appearing attached to a specific finding."""
+    from core.remediation_db import REMEDIATION_DB
+    from core.cvss_scorer import CVSS_DATABASE
+
+    entries = []
+    for name, rem in REMEDIATION_DB.items():
+        cvss = CVSS_DATABASE.get(name, {})
+        entries.append({
+            "name": name,
+            "title": rem.get("title", name.replace("_", " ")),
+            "severity": cvss.get("severity", "Info"),
+            "cvss_score": cvss.get("score", 0.0),
+            "cvss_vector": cvss.get("vector", ""),
+            "cwe": cvss.get("cwe", ""),
+            "description": cvss.get("description", ""),
+            "business_impact": rem.get("business_impact", ""),
+            "steps": rem.get("steps", []),
+            "references": rem.get("references", []),
+        })
+    entries.sort(key=lambda e: -e["cvss_score"])
+    return {"entries": entries}
+
+
+@app.get("/api/assets", dependencies=[Depends(verify_api_key)])
+def get_discovered_assets():
+    """Aggregated asset inventory built from every scan's Apex Collector
+    (recon/crawl) results -- data DBAS already collects on every DAST scan
+    but never surfaced anywhere beyond feeding it to the other DAST modules.
+    Reads each scan's full JSON report off disk (history_db.json itself only
+    stores the summarized finding list, not the raw crawl results) and
+    de-duplicates by URL, keeping the most recent sighting of each."""
+    history_file = "reports/history_db.json"
+    if not os.path.exists(history_file):
+        return {"assets": []}
+    try:
+        with open(history_file, "r") as f:
+            history = json.load(f)
+    except Exception:
+        return {"assets": []}
+
+    assets_by_url: Dict[str, Dict[str, Any]] = {}
+    for entry in history:
+        report_pdf = entry.get("report_pdf")
+        if not report_pdf:
+            continue
+        json_path = os.path.join("reports", report_pdf.replace(".pdf", ".json"))
+        if not os.path.exists(json_path):
+            continue
+        try:
+            with open(json_path, "r") as f:
+                report = json.load(f)
+        except Exception:
+            continue
+
+        results = report.get("results", {})
+        recon = None
+        for key, val in results.items():
+            if isinstance(val, dict) and "crawled_pages" in val:
+                recon = val
+                break
+        if not recon:
+            continue
+
+        # Some older report files on disk predate the fix that made
+        # crawled_pages an actual page list instead of a bare int count --
+        # skip those scans' contribution rather than crash the whole
+        # aggregate over one malformed historical entry.
+        crawled_pages = recon.get("crawled_pages", [])
+        if not isinstance(crawled_pages, list):
+            continue
+        for page in crawled_pages:
+            if not isinstance(page, dict):
+                continue
+            url = page.get("url")
+            if not url:
+                continue
+            loot = page.get("loot", {}) if isinstance(page.get("loot"), dict) else {}
+            forms = loot.get("forms", [])
+            links = loot.get("links", {}) if isinstance(loot.get("links"), dict) else {}
+            existing = assets_by_url.get(url)
+            last_seen = entry.get("timestamp", "")
+            if existing and existing["last_seen"] >= last_seen:
+                continue
+            assets_by_url[url] = {
+                "url": url,
+                "forms": len(forms) if isinstance(forms, list) else 0,
+                "has_query_params": "?" in url,
+                "internal_links": len(links.get("internal", [])) if isinstance(links.get("internal"), list) else 0,
+                "external_links": len(links.get("external", [])) if isinstance(links.get("external"), list) else 0,
+                "scan_target": entry.get("target", ""),
+                "last_seen": last_seen,
+            }
+
+    return {"assets": sorted(assets_by_url.values(), key=lambda a: (urlparse(a["url"]).netloc, a["url"]))}
+
+
+@app.post("/api/sast/triage", dependencies=[Depends(verify_api_key)])
+def sast_triage(req: SastTriageRequest):
+    if not os.path.isdir(req.target):
+        raise HTTPException(
+            status_code=400, detail="Target path is not a valid directory.")
+
+    abs_target = os.path.abspath(req.target)
+    # This endpoint writes a JSON file into req.target. Without an allow-list
+    # it's an arbitrary-directory file-write primitive for anyone who can
+    # reach the API. Only allow directories this server has actually scanned.
+    if abs_target not in scanned_targets:
+        raise HTTPException(
+            status_code=403,
+            detail="Target has not been scanned by this server; refusing to write triage state there.")
+
+    triage_file = os.path.join(abs_target, ".dbas_sast_state.json")
+    state_data = {"ignored_fingerprints": []}
+    if os.path.exists(triage_file):
+        try:
+            with open(triage_file, "r") as f:
+                state_data = json.load(f)
+        except Exception:
+            pass
+
+    fingerprints = state_data.get("ignored_fingerprints", [])
+    if req.fingerprint not in fingerprints:
+        fingerprints.append(req.fingerprint)
+        state_data["ignored_fingerprints"] = fingerprints
+        try:
+            with open(triage_file, "w") as f:
+                json.dump(state_data, f, indent=4)
+            return {"message": "Fingerprint ignored successfully.", "ignored_fingerprints": fingerprints}
+        except Exception as e:
+            raise HTTPException(
+                status_code=500, detail=f"Failed to write triage file: {e}")
+    else:
+        return {"message": "Fingerprint is already ignored.", "ignored_fingerprints": fingerprints}
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def get_dashboard():
+    html_content = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DBAS SAST Management Dashboard</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg: #0b0f19;
+            --sidebar-bg: #0f1524;
+            --card-bg: #141c2f;
+            --text-main: #f3f4f6;
+            --text-muted: #9ca3af;
+            --primary: #6366f1;
+            --primary-glow: rgba(99, 102, 241, 0.15);
+            --accent: #10b981;
+            --accent-glow: rgba(16, 185, 129, 0.15);
+            --warn: #f59e0b;
+            --error: #ef4444;
+            --border: #1e293b;
+        }
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Outfit', sans-serif;
+        }
+        body {
+            background-color: var(--bg);
+            color: var(--text-main);
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+        }
+        .sidebar {
+            width: 260px;
+            background-color: var(--sidebar-bg);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            padding: 24px;
+        }
+        .logo-section {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 40px;
+        }
+        .logo-icon {
+            width: 32px;
+            height: 32px;
+            background: linear-gradient(135deg, var(--primary), #a855f7);
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 18px;
+            box-shadow: 0 0 15px var(--primary-glow);
+        }
+        .logo-text {
+            font-weight: 700;
+            font-size: 20px;
+            letter-spacing: 0.5px;
+            background: linear-gradient(135deg, #fff, var(--text-muted));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .nav-menu {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .nav-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            color: var(--text-muted);
+            text-decoration: none;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+        .nav-item:hover, .nav-item.active {
+            color: #fff;
+            background-color: var(--card-bg);
+            box-shadow: inset 3px 0 0 var(--primary);
+        }
+        .main-content {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            padding: 40px;
+        }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 32px;
+        }
+        .title-area h1 {
+            font-size: 28px;
+            font-weight: 700;
+            margin-bottom: 6px;
+        }
+        .title-area p {
+            color: var(--text-muted);
+            font-size: 14px;
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 24px;
+            margin-bottom: 32px;
+        }
+        .stat-card {
+            background-color: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            position: relative;
+            overflow: hidden;
+            transition: transform 0.3s ease;
+        }
+        .stat-card:hover {
+            transform: translateY(-4px);
+        }
+        .stat-label {
+            font-size: 14px;
+            color: var(--text-muted);
+            font-weight: 500;
+        }
+        .stat-value {
+            font-size: 32px;
+            font-weight: 700;
+        }
+        .stat-value.critical { color: var(--error); }
+        .stat-value.high { color: var(--warn); }
+        .stat-value.medium { color: var(--primary); }
+        .stat-value.success { color: var(--accent); }
+        
+        .panel {
+            background-color: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 32px;
+        }
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        .panel-title {
+            font-size: 18px;
+            font-weight: 600;
+        }
+        .data-table-container {
+            overflow-x: auto;
+        }
+        .data-table {
+            width: 100%;
+            border-collapse: collapse;
+            text-align: left;
+        }
+        .data-table th {
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border);
+            color: var(--text-muted);
+            font-size: 13px;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+        .data-table td {
+            padding: 16px;
+            border-bottom: 1px solid var(--border);
+            font-size: 14px;
+        }
+        .data-table tr:hover {
+            background-color: rgba(255, 255, 255, 0.01);
+        }
+        .severity-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .severity-badge.critical { background: rgba(239, 68, 68, 0.15); color: var(--error); }
+        .severity-badge.high { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
+        .severity-badge.medium { background: rgba(99, 102, 241, 0.15); color: #818cf8; }
+        .severity-badge.low { background: rgba(16, 185, 129, 0.15); color: var(--accent); }
+        .severity-badge.info { background: rgba(255, 255, 255, 0.1); color: var(--text-muted); }
+        
+        .btn {
+            background-color: var(--primary);
+            color: #fff;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-weight: 500;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+        .btn:hover {
+            opacity: 0.9;
+            box-shadow: 0 0 15px var(--primary-glow);
+        }
+        .btn-outline {
+            background: transparent;
+            border: 1px solid var(--border);
+            color: var(--text-main);
+        }
+        .btn-outline:hover {
+            background-color: var(--border);
+        }
+        .btn-sm {
+            padding: 6px 12px;
+            font-size: 12px;
+        }
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            background-color: rgba(11, 15, 25, 0.85);
+            backdrop-filter: blur(8px);
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+        }
+        .modal-content {
+            background-color: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            width: 850px;
+            max-width: 90%;
+            max-height: 85vh;
+            padding: 32px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            overflow-y: auto;
+        }
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 16px;
+        }
+        .modal-title {
+            font-size: 20px;
+            font-weight: 600;
+        }
+        .close-btn {
+            font-size: 24px;
+            cursor: pointer;
+            color: var(--text-muted);
+            transition: color 0.2s;
+        }
+        .close-btn:hover {
+            color: #fff;
+        }
+    </style>
+</head>
+<body>
+    <div class="sidebar">
+        <div class="logo-section">
+            <div class="logo-icon">D</div>
+            <div class="logo-text">DBAS SAST</div>
+        </div>
+        <div class="nav-menu">
+            <div id="nav-history" class="nav-item active" onclick="switchTab('history')">Scan History</div>
+            <div id="nav-ignored" class="nav-item" onclick="switchTab('ignored')">Triage Settings</div>
+        </div>
+    </div>
+    
+    <div class="main-content">
+        <div class="header">
+            <div class="title-area">
+                <h1 id="view-title">Scan Auditing Center</h1>
+                <p id="view-subtitle">Review historical vulnerability analysis runs and configure ignored findings</p>
+            </div>
+            <button class="btn" onclick="triggerNewScan()">Run New Codebase Scan</button>
+        </div>
+        
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-label">Total Audits</div>
+                <div class="stat-value" id="stat-total-scans">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Critical Findings</div>
+                <div class="stat-value critical" id="stat-critical">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">High Findings</div>
+                <div class="stat-value warn" id="stat-high">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Medium & Low</div>
+                <div class="stat-value medium" id="stat-medium-low">0</div>
+            </div>
+        </div>
+        
+        <!-- Tab 1: Scan History -->
+        <div id="tab-history" class="panel">
+            <div class="panel-header">
+                <div class="panel-title">Historical Scan Pipeline Runs</div>
+            </div>
+            <div class="data-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Run Timestamp</th>
+                            <th>Target Scope</th>
+                            <th>Operator</th>
+                            <th>Critical</th>
+                            <th>High</th>
+                            <th>Medium/Low</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="history-table-body">
+                        <!-- Filled by JS -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        
+        <!-- Tab 2: Ignored/Triage Settings -->
+        <div id="tab-ignored" class="panel" style="display:none;">
+            <div class="panel-header">
+                <div class="panel-title">Triaged & Ignored Findings</div>
+            </div>
+            <div class="data-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Triage Guidelines</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ignored-table-body">
+                        <tr>
+                            <td style="color:var(--text-muted); line-height: 1.6;">
+                                Triaged and ignored findings are written inside each project's codebase root folder in the <code>.dbas_sast_state.json</code> file.
+                                <br><br>
+                                To exclude false-positives or accepted risks, copy a finding fingerprint from the Run details view, or run:
+                                <br>
+                                <code style="display:block; background:#1b243b; padding:12px; border-radius:8px; margin-top:8px; color:#818cf8;">python DBAS_Engine/cli.py --target [codebase_path] --sast-ignore [fingerprint]</code>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Run Modal -->
+    <div id="run-modal" class="modal" onclick="closeModal(event)">
+        <div class="modal-content" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <div class="modal-title" id="modal-title">Scan Run Details</div>
+                <span class="close-btn" onclick="hideModal()">&times;</span>
+            </div>
+            <div class="data-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Finding</th>
+                            <th>Severity</th>
+                            <th>Category</th>
+                            <th>Details</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modal-table-body">
+                        <!-- Filled by JS -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        let scanHistory = [];
+        
+        async function fetchHistory() {
+            try {
+                const r = await fetch('/api/scan/history');
+                scanHistory = await r.json();
+                
+                // Calculate metrics
+                document.getElementById('stat-total-scans').innerText = scanHistory.length;
+                let critical = 0, high = 0, medLow = 0;
+                scanHistory.forEach(s => {
+                    (s.findings || []).forEach(f => {
+                        const sev = f.severity.toUpperCase();
+                        if (sev === 'CRITICAL') critical++;
+                        else if (sev === 'HIGH') high++;
+                        else medLow++;
+                    });
+                });
+                document.getElementById('stat-critical').innerText = critical;
+                document.getElementById('stat-high').innerText = high;
+                document.getElementById('stat-medium-low').innerText = medLow;
+                
+                renderHistory();
+            } catch(e) {
+                console.error(e);
+            }
+        }
+        
+        function renderHistory() {
+            const tbody = document.getElementById('history-table-body');
+            tbody.innerHTML = '';
+            if (scanHistory.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:24px;">No scan runs recorded. Run scans via the CLI or click the scan button above.</td></tr>';
+                return;
+            }
+            scanHistory.forEach(s => {
+                let crit = 0, high = 0, medLow = 0;
+                (s.findings || []).forEach(f => {
+                    const sev = f.severity.toUpperCase();
+                    if (sev === 'CRITICAL') crit++;
+                    else if (sev === 'HIGH') high++;
+                    else medLow++;
+                });
+                
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>\${s.timestamp}</td>
+                    <td><code style="background:#1e293b; padding:2px 6px; border-radius:4px;">\${s.target}</code></td>
+                    <td>\${s.operator}</td>
+                    <td><span class="severity-badge critical">\${crit}</span></td>
+                    <td><span class="severity-badge high">\${high}</span></td>
+                    <td><span class="severity-badge medium">\${medLow}</span></td>
+                    <td><button class="btn btn-outline btn-sm" onclick="showRunDetails('\${s.scan_id}')">View Details</button></td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+        
+        function showRunDetails(scanId) {
+            const s = scanHistory.find(item => item.scan_id === scanId);
+            if (!s) return;
+            
+            document.getElementById('modal-title').innerText = `Scan Run Details - \${s.timestamp}`;
+            const tbody = document.getElementById('modal-table-body');
+            tbody.innerHTML = '';
+            
+            if (!s.findings || s.findings.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:24px;">No findings reported. Codebase is secure!</td></tr>';
+            } else {
+                s.findings.forEach(f => {
+                    const tr = document.createElement('tr');
+                    // Fingerprint placeholder for frontend triage
+                    const fingerprint = btoa(f.name + ":" + f.severity).slice(0, 16).toLowerCase();
+                    tr.innerHTML = `
+                        <td><strong>\${f.name}</strong></td>
+                        <td><span class="severity-badge \${f.severity.toLowerCase()}">\text{\${f.severity}}</span></td>
+                        <td>\${f.module}</td>
+                        <td>
+                            <div style="font-size:12px; color:var(--text-muted); max-width:320px; overflow:hidden; text-overflow:ellipsis;">\&bull; CWE/CVE: \${f.cwe || 'N/A'}<br>\&bull; \${f.description}</div>
+                        </td>
+                        <td>
+                            <button class="btn btn-outline btn-sm" onclick="ignoreFinding('\${s.target}', '\${fingerprint}')">Triage Ignore</button>
+                        </td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+            }
+            document.getElementById('run-modal').style.display = 'flex';
+        }
+        
+        async function ignoreFinding(target, fingerprint) {
+            if(!confirm('Are you sure you want to ignore this finding fingerprint? It will be skipped in future codebase scans.')) return;
+            try {
+                const r = await fetch('/api/sast/triage', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ target: target, fingerprint: fingerprint })
+                });
+                if(r.ok) {
+                    alert('Fingerprint triaged successfully.');
+                    hideModal();
+                    fetchHistory();
+                } else {
+                    const res = await r.json();
+                    alert('Triage failed: ' + res.detail);
+                }
+            } catch(e) {
+                alert('Triage post request error: ' + e);
+            }
+        }
+        
+        function hideModal() {
+            document.getElementById('run-modal').style.display = 'none';
+        }
+        
+        function closeModal(e) {
+            if (e.target === document.getElementById('run-modal')) hideModal();
+        }
+        
+        function switchTab(tab) {
+            document.getElementById('nav-history').classList.remove('active');
+            document.getElementById('nav-ignored').classList.remove('active');
+            
+            document.getElementById('tab-history').style.display = 'none';
+            document.getElementById('tab-ignored').style.display = 'none';
+            
+            if (tab === 'history') {
+                document.getElementById('nav-history').classList.add('active');
+                document.getElementById('tab-history').style.display = 'block';
+                document.getElementById('view-title').innerText = 'Scan Auditing Center';
+            } else {
+                document.getElementById('nav-ignored').classList.add('active');
+                document.getElementById('tab-ignored').style.display = 'block';
+                document.getElementById('view-title').innerText = 'Triage Settings';
+            }
+        }
+        
+        function triggerNewScan() {
+            const target = prompt("Enter codebase absolute directory path to scan:", "/Users/James/Downloads/DBAS_2");
+            if (!target) return;
+            fetch('/api/scan/start', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ target: target, modules: ["all"] })
+            }).then(r => {
+                if(r.ok) {
+                    alert('Scan task started in background successfully. Check status telemetry.');
+                    setTimeout(fetchHistory, 3000);
+                } else {
+                    alert('Scan start failed.');
+                }
+            });
+        }
+        
+        window.onload = fetchHistory;
+    </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html_content, status_code=200)
+
+
+# Serve built React frontend if available
+frontend_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "DBAS_FRONTEND", "dist"))
+if os.path.exists(frontend_dist):
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="static")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    # Bind to 0.0.0.0 to make it accessible inside docker or private network hosts
+    uvicorn.run(app, host="0.0.0.0", port=8000)

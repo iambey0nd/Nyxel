@@ -1,0 +1,47 @@
+name: DBAS Code Review
+
+# DBAS scanning itself: this repo's own CI runs DBAS_Engine's SAST/SCA
+# modules against DBAS_Engine's own source on every push and PR, and fails
+# the build if a Critical finding shows up. This is a real, working example
+# of dropping DBAS into a CI pipeline — not a hypothetical template.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  code-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install DBAS dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run DBAS Code Review (SAST + SCA)
+        working-directory: DBAS_Engine
+        run: |
+          python cli.py \
+            --target . \
+            --modules code_scan \
+            --fail-on Critical \
+            --operator "GitHub Actions" \
+            --scope "CI self-scan" \
+            --confirm-authorized "own repository, automated CI run"
+
+      - name: Upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbas-code-review-reports
+          path: DBAS_Engine/reports/dbas_*report*
+          retention-days: 30

@@ -1,0 +1,4 @@
+# Local HMAC key for signing authorization files -- never commit this.
+.authorization_signing_key
+# Local key for signing session JWTs -- never commit this either.
+.jwt_signing_key
