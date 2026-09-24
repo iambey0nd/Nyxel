@@ -46,7 +46,7 @@ const GROUPS: NavItem[][] = [
   [
     { to: '/supply-chain', label: 'Supply Chain', icon: Boxes },
     { label: 'Containers', icon: Container, locked: true },
-    { label: 'Chat', icon: MessageSquare, locked: true },
+    { to: '/chat', label: 'Chat', icon: MessageSquare },
   ],
   [
     { to: '/repositories', label: 'Repositories', icon: GitBranch },

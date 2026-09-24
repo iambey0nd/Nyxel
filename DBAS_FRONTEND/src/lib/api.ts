@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  ChatMessage,
   DiscoveredAsset,
   HistoryEntry,
   InviteEntry,
@@ -83,6 +84,12 @@ export const api = {
   getKnowledgeBase: () => apiFetch<{ entries: KnowledgeEntry[] }>('/api/knowledge'),
 
   getAssets: () => apiFetch<{ assets: DiscoveredAsset[] }>('/api/assets'),
+
+  chat: (message: string, history: ChatMessage[], scanId?: string) =>
+    apiFetch<{ reply: string }>('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, history, scan_id: scanId }),
+    }),
 
   // Multipart upload -- can't go through apiFetch, which always sets
   // Content-Type: application/json (the browser needs to set its own

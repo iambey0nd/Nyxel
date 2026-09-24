@@ -12,6 +12,11 @@ import zipfile
 import contextvars
 from urllib.parse import urlparse
 from typing import Dict, Any, List, Optional
+from dotenv import load_dotenv
+# Loads DBAS_Engine/.env (gitignored, never committed) into the process
+# environment -- e.g. GEMINI_API_KEY for core/ai_chat.py. Must run before
+# any os.getenv() call below that depends on it.
+load_dotenv()
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Depends, Query, Cookie, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -1095,6 +1100,44 @@ def get_system_stats():
 class SastTriageRequest(BaseModel):
     target: str
     fingerprint: str
+
+
+class ChatMessage(BaseModel):
+    role: str  # "user" | "model"
+    text: str
+
+
+class ChatRequest(BaseModel):
+    message: str
+    history: List[ChatMessage] = []
+    # Optional: ground the assistant in a specific scan's findings.
+    scan_id: Optional[str] = None
+
+
+@app.post("/api/chat", dependencies=[Depends(verify_api_key)])
+@limiter.limit("15/minute")
+def chat(request: Request, req: ChatRequest):
+    from core.ai_chat import ask, AIChatError
+
+    context = None
+    if req.scan_id:
+        history_file = "reports/history_db.json"
+        if os.path.exists(history_file):
+            try:
+                with open(history_file, "r") as f:
+                    history = json.load(f)
+                entry = next((h for h in history if h.get("scan_id") == req.scan_id), None)
+                if entry:
+                    context = {"target": entry.get("target"), "findings": entry.get("findings", [])}
+            except Exception:
+                pass  # chat still works without scan grounding if history can't be read
+
+    try:
+        reply = ask(req.message, history=[h.model_dump() for h in req.history], context=context)
+    except AIChatError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+    return {"reply": reply}
 
 
 @app.get("/api/scan/history", dependencies=[Depends(verify_api_key)])

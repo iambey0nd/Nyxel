@@ -9,6 +9,7 @@ import { PricingPage } from './pages/PricingPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { PentestsPage } from './pages/PentestsPage'
 import { FindingsPage } from './pages/FindingsPage'
+import { ChatPage } from './pages/ChatPage'
 import { DomainsPage } from './pages/DomainsPage'
 import { RepositoriesPage } from './pages/RepositoriesPage'
 import { SupplyChainPage } from './pages/SupplyChainPage'
@@ -53,6 +54,7 @@ export default function App() {
             <Route path="/findings" element={<ProtectedRoute><FindingsPage /></ProtectedRoute>} />
             <Route path="/domains" element={<ProtectedRoute><DomainsPage /></ProtectedRoute>} />
             <Route path="/repositories" element={<ProtectedRoute><RepositoriesPage /></ProtectedRoute>} />
+            <Route path="/chat" element={<ProtectedRoute><ChatPage /></ProtectedRoute>} />
             <Route path="/supply-chain" element={<ProtectedRoute><SupplyChainPage /></ProtectedRoute>} />
             <Route path="/asset-discovery" element={<ProtectedRoute><AssetDiscoveryPage /></ProtectedRoute>} />
             <Route path="/knowledge" element={<ProtectedRoute><KnowledgePage /></ProtectedRoute>} />

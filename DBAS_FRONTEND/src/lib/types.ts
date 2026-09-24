@@ -183,6 +183,11 @@ export interface KnowledgeEntry {
   references: string[]
 }
 
+export interface ChatMessage {
+  role: 'user' | 'model'
+  text: string
+}
+
 export interface DiscoveredAsset {
   url: string
   forms: number
