@@ -1905,4 +1905,16 @@ if os.path.exists(frontend_dist):
 if __name__ == "__main__":
     import uvicorn
     # Bind to 0.0.0.0 to make it accessible inside docker or private network hosts
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    try:
+        uvicorn.run(app, host="0.0.0.0", port=8000)
+    except (AttributeError, ValueError):
+        # uvicorn's default log formatter calls sys.stdout.isatty() while
+        # setting up colored console output. That crashes with
+        # "AttributeError: '...' object has no attribute 'isatty'" (surfaced
+        # by uvicorn as a ValueError from logging.config.dictConfig) under
+        # any launcher that replaces sys.stdout with something that isn't a
+        # real file object -- a process supervisor, some IDE "run" buttons,
+        # a log-capturing wrapper. A normal terminal is unaffected and never
+        # hits this branch. Retrying with logging config disabled trades
+        # colored/formatted console logs for the server actually starting.
+        uvicorn.run(app, host="0.0.0.0", port=8000, log_config=None)
