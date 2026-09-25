@@ -134,15 +134,32 @@ class CodebaseScannerModule(BaseModule):
 
     def _is_source_file(self, filepath: str) -> bool:
         """Check if file should be scanned for hardcoded credentials based on extension."""
-        ignored_dirs = {'.git', 'node_modules', 'venv', '.venv', '__pycache__', '.idea', '.vscode', 'dist', 'build'}
+        ignored_dirs = {
+            '.git', 'node_modules', 'venv', '.venv', '__pycache__', '.idea', '.vscode', 'dist', 'build',
+            # Test code routinely contains placeholder credentials (mock
+            # tokens, fixture secrets) by design -- scanning it for
+            # "hardcoded secrets" mostly just finds intentional test data,
+            # not real leaks. Real config.sast_rules.yaml Semgrep rules
+            # (js/python/go-hardcoded-secret) exclude the same directories
+            # for the same reason.
+            '__tests__', 'test', 'tests', 'e2e',
+        }
         path_parts = os.path.normpath(filepath).split(os.sep)
         for part in path_parts:
             if part in ignored_dirs:
                 return False
-                
+
+        # Same reasoning, but for the common convention of a test file sitting
+        # directly alongside the code it tests rather than in its own
+        # directory (e.g. api/_api-key.test.mjs) -- a directory-name check
+        # alone misses this layout entirely.
+        basename = os.path.basename(filepath).lower()
+        if '.test.' in basename or '.spec.' in basename:
+            return False
+
         allowed_exts = {
-            '.py', '.js', '.ts', '.jsx', '.tsx', '.go', '.java', '.cpp', '.c', 
-            '.h', '.rb', '.php', '.cs', '.sh', '.yml', '.yaml', '.json', 
+            '.py', '.js', '.ts', '.jsx', '.tsx', '.go', '.java', '.cpp', '.c',
+            '.h', '.rb', '.php', '.cs', '.sh', '.yml', '.yaml', '.json',
             '.toml', '.conf', '.ini', '.env'
         }
         _, ext = os.path.splitext(filepath)
@@ -188,7 +205,24 @@ class CodebaseScannerModule(BaseModule):
                         
         print(f"    [Secret Scanner] Scanning {len(files_to_scan)} source files for hardcoded secrets...")
         
-        dummy_words = {"password", "admin", "secret", "token", "key", "dummy", "placeholder", "test", "my_secret", "changeme", "default", "null", "none", "true", "false"}
+        # A value that's LITERALLY just one of these short common words
+        # (someone genuinely set their password to the string "password")
+        # is weak/fake regardless of where it appears -- exact match only,
+        # since these are common enough English words that substring-
+        # matching them would reject real high-entropy secrets too.
+        dummy_words_exact = {"password", "admin", "secret", "token", "key", "default", "null", "none", "true", "false"}
+        # These, by contrast, are deliberate "this is fake" markers that a
+        # real generated secret essentially never contains by chance --
+        # substring match, since a placeholder is usually EMBEDDED in a
+        # longer string, not equal to the whole thing (e.g.
+        # "test-secret-must-be-at-least-32-chars-xxx",
+        # "v1.12345.invalidsignature", "wm_ent_LEAKY_VALUE_DO_NOT_LOG").
+        # The old exact-match-only check let every one of those through.
+        dummy_markers_substring = (
+            "dummy", "placeholder", "test", "my_secret", "changeme",
+            "fake", "mock", "example", "sample", "invalid", "leaky", "redacted", "removed",
+            "todo", "fixme", "do_not_log", "xxx", "your-", "your_",
+        )
         
         for filepath in files_to_scan:
             abs_filepath = os.path.abspath(filepath)
@@ -230,7 +264,19 @@ class CodebaseScannerModule(BaseModule):
                     if m:
                         var_name, val = m.groups()
                         clean_val = val.strip()
-                        if len(clean_val) >= 8 and clean_val.lower() not in dummy_words:
+                        clean_val_lower = clean_val.lower()
+                        looks_like_placeholder = (
+                            clean_val_lower in dummy_words_exact
+                            or any(marker in clean_val_lower for marker in dummy_markers_substring)
+                            # A real secret/token is one unbroken string --
+                            # a value with whitespace is an error message or
+                            # description ("User API key requires gateway
+                            # validation"), never a credential.
+                            or any(c.isspace() for c in clean_val)
+                            # Bracketed redaction marker, e.g. "[link removed]"
+                            or (clean_val.startswith('[') and clean_val.endswith(']'))
+                        )
+                        if len(clean_val) >= 8 and not looks_like_placeholder:
                             if not any(x in clean_val for x in ['{', '}', '%s', '%d']):
                                 entropy = self._calculate_entropy(clean_val)
                                 if entropy > 3.8:
@@ -385,7 +431,40 @@ class CodebaseScannerModule(BaseModule):
                 # locally after); if that's unavailable, fall back to running
                 # with just our local rules_path rather than silently
                 # reporting a "clean" scan that's actually just a failed one.
-                base_cmd = [self._get_semgrep_path(), "scan", "--no-git-ignore", "--json", "--quiet"]
+                # --exclude applies across every ruleset in play, including
+                # the public registry ones below -- the per-rule `paths:
+                # exclude:` block in sast_rules.yaml only covers OUR OWN
+                # rules; p/security-audit and p/secrets are third-party
+                # rulesets we don't control and can't add path exclusions
+                # to. Without this flag, a test file with a placeholder
+                # secret/mock XSS payload that our own rules correctly skip
+                # still gets flagged by a registry rule with no such
+                # exclusion -- confirmed happening in practice (a
+                # __tests__/*.test.mjs mock-payload assertion was still
+                # flagged as XSS by a registry rule after our own rule's
+                # exclusion was added).
+                test_path_excludes = [
+                    "--exclude", "__tests__",
+                    "--exclude", "*.test.*",
+                    "--exclude", "*.spec.*",
+                    "--exclude", "test",
+                    "--exclude", "tests",
+                    "--exclude", "e2e",
+                ]
+                # This specific registry rule (from p/security-audit's
+                # "audit" tier -- Semgrep's own lower-confidence bucket)
+                # confirmed near-useless in practice: verified directly
+                # against a real codebase, it fired 6 times in a single
+                # file on nothing more than a variable being NAMED
+                # something containing "Url" (e.g. `url: pageUrl,` inside
+                # a plain JSON-LD object builder), with no actual <script>
+                # tag anywhere near any of the flagged lines. A rule this
+                # imprecise produces noise that drowns out real findings
+                # rather than helping find them.
+                noisy_registry_rules = [
+                    "--exclude-rule", "javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag",
+                ]
+                base_cmd = [self._get_semgrep_path(), "scan", "--no-git-ignore", "--json", "--quiet"] + test_path_excludes + noisy_registry_rules
                 registry_cmd = base_cmd + ["--config", rules_path, "--config", "p/security-audit", "--config", "p/secrets"] + scan_targets
                 proc = subprocess.run(registry_cmd, capture_output=True, text=True, timeout=300)
 

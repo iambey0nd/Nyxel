@@ -7,10 +7,30 @@ rules:
       - pattern: $X = "$VAL"
       - metavariable-regex:
           metavariable: $X
-          regex: (?i)(password|passwd|secret|token|api_key|apikey|private_key|privkey|db_password|aws_key|session_key)
+          # Excludes names like RESULT_HEADER/TOKEN_ENDPOINT/API_URL/DB_NAME/
+          # AUTH_SECRET_ENV/VALIDATION_ERROR -- those hold a label, URL,
+          # column name, the NAME of an env var to read (not its value), or
+          # an error message, not a credential itself. Substring-matching
+          # "token"/"api_key" alone (the old regex) can't tell them apart
+          # from a real secret holder.
+          regex: (?i)^(?!.*(?:header|endpoint|_url$|url_|_name$|name_|_env$|env_|_error$|error_)).*(?:password|passwd|secret|token|api_key|apikey|private_key|privkey|db_password|aws_key|session_key).*$
       - metavariable-regex:
           metavariable: $VAL
-          regex: ^(?!\s*$).{8,256}$
+          # Excludes obvious test/placeholder values (test-*, *-invalid*,
+          # [link removed], etc.), bare URLs, template placeholders
+          # ({{VAR}}), bracketed redaction markers ([REDACTED]), and any
+          # value containing whitespace -- a real secret/token is one
+          # unbroken string; a multi-word value is an error message or
+          # description, never a credential.
+          regex: (?i)^(?!.*(?:test|fake|dummy|mock|example|sample|placeholder|invalid|changeme|xxx|leaky|redacted|removed|todo|fixme|do_not_log|your[-_]))(?!https?://)(?!.*\s)(?!.*[{}])(?!^\[.*\]$).{8,256}$
+    paths:
+      exclude:
+        - "**/__tests__/**"
+        - "**/*.test.*"
+        - "**/*.spec.*"
+        - "**/test/**"
+        - "**/tests/**"
+        - "**/e2e/**"
     metadata:
       cwe: ["CWE-798: Use of Hardcoded Credentials"]
       owasp: ["A07:2021-Identification and Authentication Failures"]
@@ -117,10 +137,26 @@ rules:
           - pattern: var $X = "$VAL"
       - metavariable-regex:
           metavariable: $X
-          regex: (?i)(password|passwd|secret|token|api_key|apikey|private_key|privkey|db_password|aws_key)
+          # Excludes names like API_KEY_HEADER/TOKEN_ENDPOINT/DB_URL -- those
+          # hold a label, URL, or column name, not a credential, and
+          # substring-matching "token"/"api_key" alone (the old regex) can't
+          # tell them apart from a real secret holder.
+          regex: (?i)^(?!.*(?:header|endpoint|_url$|url_|_name$|name_|_env$|env_|_error$|error_)).*(?:password|passwd|secret|token|api_key|apikey|private_key|privkey|db_password|aws_key).*$
       - metavariable-regex:
           metavariable: $VAL
-          regex: ^(?!\s*$).{8,256}$
+          # Excludes obvious test/placeholder values (test-*, *-invalid*,
+          # DO_NOT_LOG, etc.) and bare URLs -- a value that announces itself
+          # as fake, or that's a well-known endpoint URL, isn't a leaked
+          # credential no matter what the variable is named.
+          regex: (?i)^(?!.*(?:test|fake|dummy|mock|example|sample|placeholder|invalid|changeme|xxx|leaky|redacted|removed|todo|fixme|do_not_log|your[-_]))(?!https?://)(?!.*\s)(?!.*[{}])(?!^\[.*\]$).{8,256}$
+    paths:
+      exclude:
+        - "**/__tests__/**"
+        - "**/*.test.*"
+        - "**/*.spec.*"
+        - "**/test/**"
+        - "**/tests/**"
+        - "**/e2e/**"
     metadata:
       cwe: ["CWE-798: Use of Hardcoded Credentials"]
       owasp: ["A07:2021-Identification and Authentication Failures"]
@@ -129,9 +165,23 @@ rules:
     languages: [javascript, typescript]
     severity: ERROR
     message: Unescaped DOM writing node (innerHTML) found in frontend code.
-    pattern-either:
-      - pattern: $EL.innerHTML = ...
-      - pattern: dangerouslySetInnerHTML = ...
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = ...
+          - pattern: dangerouslySetInnerHTML = ...
+      # An assignment to an empty string has nothing to inject -- it's the
+      # one case where this sink pattern is unconditionally safe regardless
+      # of what else is going on in the file.
+      - pattern-not: $EL.innerHTML = ""
+      - pattern-not: $EL.innerHTML = ''
+    paths:
+      exclude:
+        - "**/__tests__/**"
+        - "**/*.test.*"
+        - "**/*.spec.*"
+        - "**/test/**"
+        - "**/tests/**"
+        - "**/e2e/**"
     metadata:
       cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
       owasp: ["A03:2021-Injection"]
@@ -193,10 +243,26 @@ rules:
           - pattern: $X := "$VAL"
       - metavariable-regex:
           metavariable: $X
-          regex: (?i)(password|passwd|secret|token|api_key|apikey|private_key|privkey|db_password|aws_key)
+          # Excludes names like API_KEY_HEADER/TOKEN_ENDPOINT/DB_URL -- those
+          # hold a label, URL, or column name, not a credential, and
+          # substring-matching "token"/"api_key" alone (the old regex) can't
+          # tell them apart from a real secret holder.
+          regex: (?i)^(?!.*(?:header|endpoint|_url$|url_|_name$|name_|_env$|env_|_error$|error_)).*(?:password|passwd|secret|token|api_key|apikey|private_key|privkey|db_password|aws_key).*$
       - metavariable-regex:
           metavariable: $VAL
-          regex: ^(?!\s*$).{8,256}$
+          # Excludes obvious test/placeholder values (test-*, *-invalid*,
+          # DO_NOT_LOG, etc.) and bare URLs -- a value that announces itself
+          # as fake, or that's a well-known endpoint URL, isn't a leaked
+          # credential no matter what the variable is named.
+          regex: (?i)^(?!.*(?:test|fake|dummy|mock|example|sample|placeholder|invalid|changeme|xxx|leaky|redacted|removed|todo|fixme|do_not_log|your[-_]))(?!https?://)(?!.*\s)(?!.*[{}])(?!^\[.*\]$).{8,256}$
+    paths:
+      exclude:
+        - "**/__tests__/**"
+        - "**/*.test.*"
+        - "**/*.spec.*"
+        - "**/test/**"
+        - "**/tests/**"
+        - "**/e2e/**"
     metadata:
       cwe: ["CWE-798: Use of Hardcoded Credentials"]
       owasp: ["A07:2021-Identification and Authentication Failures"]
