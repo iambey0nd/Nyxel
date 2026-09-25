@@ -31,6 +31,7 @@ from core.auth.db import init_db
 from core.auth.security import decode_access_token
 from core.auth.dependencies import SESSION_COOKIE_NAME
 from core.auth import router as auth_router
+from core.auth import domains_router
 app = FastAPI(title="DBAS Scan Backend")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -58,6 +59,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router.router)
+app.include_router(domains_router.router)
 
 
 @app.on_event("startup")
@@ -610,10 +612,40 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
     is_codebase_target = req.scan_mode == "SAST" or os.path.isdir(req.target)
     if not is_codebase_target:
         from core.authorization import (
-            load_authorization_file, make_self_declared,
+            load_authorization_file, make_self_declared, make_domain_verified,
             check_target_in_scope, AuthorizationError,
         )
-        if req.authorization_path:
+        from core.domain_verification import normalize_hostname, is_public_hostname
+
+        target_host = normalize_hostname(req.target)
+        if is_public_hostname(target_host):
+            # A real internet-facing hostname has technical ownership proof
+            # available (DNS/file/meta-tag — see core/domain_verification.py)
+            # and DBAS now requires it instead of accepting a free-text claim
+            # or a locally-signed file, neither of which actually touches the
+            # target. This is the one case self-declared/signed-file can't
+            # satisfy — see core/auth/models.py's Domain docstring for why.
+            from core.auth.db import SessionLocal
+            from core.auth.models import Domain
+            db = SessionLocal()
+            try:
+                domain = db.query(Domain).filter(Domain.hostname == target_host).first()
+                if not domain or not domain.verified:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"'{target_host}' is not a verified domain. Register it and prove "
+                               f"ownership (DNS TXT record, a well-known file, or a meta tag) on the "
+                               f"Domains page before scanning it.",
+                    )
+                authorization = make_domain_verified(
+                    authorized_by=domain.owner.name if domain.owner else "DBAS UI",
+                    hostname=domain.hostname,
+                    method=domain.verification_method,
+                    verified_at=domain.verified_at.isoformat() if domain.verified_at else "",
+                )
+            finally:
+                db.close()
+        elif req.authorization_path:
             try:
                 authorization = load_authorization_file(req.authorization_path)
             except AuthorizationError as e:

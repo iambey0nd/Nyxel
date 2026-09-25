@@ -202,6 +202,24 @@ def make_self_declared(authorized_by: str, statement: str) -> AuthorizationRecor
     )
 
 
+def make_domain_verified(authorized_by: str, hostname: str, method: str, verified_at: str) -> AuthorizationRecord:
+    """
+    For a target whose hostname has technical ownership proof on file (see
+    core/domain_verification.py) rather than a free-text claim or a signed
+    file -- this is DBAS's strongest authorization mode, since it's the
+    only one that actually touches the target to confirm control of it.
+    """
+    return AuthorizationRecord(
+        mode="domain-verified",
+        authorized_by=authorized_by,
+        engagement_id=f"domain-verified:{hostname}",
+        target_scope=[hostname],
+        valid_from=None,
+        valid_until=None,
+        notes=f"Ownership of '{hostname}' verified via {method} on {verified_at}.",
+    )
+
+
 def _host_matches_scope_entry(host: str, entry: str) -> bool:
     host = host.lower().strip()
     entry = entry.strip()

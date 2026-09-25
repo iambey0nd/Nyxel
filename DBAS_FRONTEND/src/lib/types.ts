@@ -162,6 +162,24 @@ export interface InviteEntry {
   token?: string
 }
 
+export type DomainVerificationMethod = 'dns' | 'file' | 'meta'
+
+export interface DomainEntry {
+  id: string
+  hostname: string
+  owner: string | null
+  verification_token: string
+  verification_method: DomainVerificationMethod | null
+  verified: boolean
+  verified_at: string | null
+  created_at: string
+}
+
+export interface DomainVerifyResult extends DomainEntry {
+  check_passed: boolean
+  message: string
+}
+
 export interface SystemStats {
   cpu_percent: number
   memory_used_gb: number

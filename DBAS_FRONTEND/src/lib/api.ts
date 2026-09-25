@@ -2,6 +2,9 @@ import type {
   AuthUser,
   ChatMessage,
   DiscoveredAsset,
+  DomainEntry,
+  DomainVerificationMethod,
+  DomainVerifyResult,
   HistoryEntry,
   InviteEntry,
   KnowledgeEntry,
@@ -167,6 +170,21 @@ export const api = {
 
   deactivateUser: (userId: string) =>
     apiFetch<{ message: string }>(`/api/team/users/${userId}`, { method: 'DELETE' }),
+
+  // ── Domain ownership verification ───────────────────────────────────────
+  listDomains: () => apiFetch<DomainEntry[]>('/api/domains'),
+
+  registerDomain: (hostname: string) =>
+    apiFetch<DomainEntry>('/api/domains', { method: 'POST', body: JSON.stringify({ hostname }) }),
+
+  verifyDomain: (domainId: string, method: DomainVerificationMethod) =>
+    apiFetch<DomainVerifyResult>(`/api/domains/${domainId}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ method }),
+    }),
+
+  deleteDomain: (domainId: string) =>
+    apiFetch<{ message: string }>(`/api/domains/${domainId}`, { method: 'DELETE' }),
 }
 
 export { ApiError }

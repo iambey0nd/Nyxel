@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { useMutation } from '@tanstack/react-query'
-import { ChevronDown, Globe, KeyRound, Layers, ShieldCheck, Sparkles } from 'lucide-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { ChevronDown, ExternalLink, Globe, KeyRound, Layers, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
-import { cn } from '../lib/utils'
+import { cn, hostnameOf, isPublicHostname } from '../lib/utils'
 import { api, ApiError } from '../lib/api'
 import { DAST_MODULE_GROUPS, type ScanStartRequest } from '../lib/types'
 
@@ -43,9 +43,22 @@ export function NewScanPage() {
     onSuccess: (res) => navigate(`/scan/${res.scan_id}`),
   })
 
-  const authorizationGiven =
-    (authMode === 'self' && confirmAuthorized.trim().length > 0) ||
-    (authMode === 'file' && authorizationPath.trim().length > 0)
+  // A public hostname (a real domain, not an IP/localhost/internal
+  // address) has technical ownership proof available and DBAS requires it
+  // instead of a free-text claim — see DomainsPage and server.py's
+  // /api/scan/start. This is UI-only routing between the two authorization
+  // flows; the backend re-checks independently and can't be bypassed by
+  // the client believing the wrong one applies.
+  const targetHost = hostnameOf(target.trim())
+  const isDomainTarget = target.trim().length > 0 && isPublicHostname(targetHost)
+  const { data: domains } = useQuery({ queryKey: ['domains'], queryFn: api.listDomains, enabled: isDomainTarget })
+  const matchedDomain = domains?.find((d) => d.hostname === targetHost)
+  const domainVerified = !!matchedDomain?.verified
+
+  const authorizationGiven = isDomainTarget
+    ? domainVerified
+    : (authMode === 'self' && confirmAuthorized.trim().length > 0) ||
+      (authMode === 'file' && authorizationPath.trim().length > 0)
   const canSubmit = target.trim().length > 0 && authorizationGiven && !startScan.isPending
 
   function handleSubmit() {
@@ -62,8 +75,8 @@ export function NewScanPage() {
       jwt_token: jwtToken || undefined,
       jwt_cookie_name: jwtCookieName || undefined,
       ssrf_callback_url: ssrfCallbackUrl || undefined,
-      confirm_authorized: authMode === 'self' ? confirmAuthorized.trim() : undefined,
-      authorization_path: authMode === 'file' ? authorizationPath.trim() : undefined,
+      confirm_authorized: !isDomainTarget && authMode === 'self' ? confirmAuthorized.trim() : undefined,
+      authorization_path: !isDomainTarget && authMode === 'file' ? authorizationPath.trim() : undefined,
     })
   }
 
@@ -87,15 +100,46 @@ export function NewScanPage() {
         </Card>
 
         {/* Authorization */}
-        <AuthorizationCard
-          authMode={authMode}
-          setAuthMode={setAuthMode}
-          confirmAuthorized={confirmAuthorized}
-          setConfirmAuthorized={setConfirmAuthorized}
-          authorizationPath={authorizationPath}
-          setAuthorizationPath={setAuthorizationPath}
-          authorizationGiven={authorizationGiven}
-        />
+        {isDomainTarget ? (
+          <Card className={cn(!domainVerified && 'border-accent/40')}>
+            <CardHeader
+              title="Domain Ownership"
+              subtitle="Required — public domains must be verified before they can be scanned"
+              action={domainVerified ? <ShieldCheck className="size-4 text-success" /> : <ShieldAlert className="size-4 text-accent" />}
+            />
+            <CardBody>
+              {domainVerified ? (
+                <p className="text-sm text-text">
+                  <span className="font-mono text-text-secondary">{targetHost}</span> is verified
+                  {matchedDomain?.verification_method ? ` via ${matchedDomain.verification_method}` : ''} — authorization
+                  is satisfied automatically for this target.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-sm text-text">
+                    <span className="font-mono text-text-secondary">{targetHost}</span> is not a verified domain yet.
+                    {matchedDomain
+                      ? ' It’s registered but ownership hasn’t been proven — finish verification to continue.'
+                      : ' Register it and prove ownership (DNS TXT record, a well-known file, or a meta tag) to continue.'}
+                  </p>
+                  <Button size="sm" variant="secondary" icon={<ExternalLink className="size-3.5" />} onClick={() => navigate('/domains')}>
+                    {matchedDomain ? 'Finish verification' : 'Register this domain'}
+                  </Button>
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        ) : (
+          <AuthorizationCard
+            authMode={authMode}
+            setAuthMode={setAuthMode}
+            confirmAuthorized={confirmAuthorized}
+            setConfirmAuthorized={setConfirmAuthorized}
+            authorizationPath={authorizationPath}
+            setAuthorizationPath={setAuthorizationPath}
+            authorizationGiven={authorizationGiven}
+          />
+        )}
 
         {/* Modules */}
         <Card>
