@@ -1,25 +1,28 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
-import { ChevronDown, Globe, KeyRound, Layers, Sparkles } from 'lucide-react'
+import { ChevronDown, Globe, KeyRound, Layers, ShieldCheck, Sparkles } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
-import { Checkbox } from '../components/ui/Misc'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
 import { cn } from '../lib/utils'
 import { api, ApiError } from '../lib/api'
 import { DAST_MODULE_GROUPS, type ScanStartRequest } from '../lib/types'
 
-const ALL_MODULES = DAST_MODULE_GROUPS.flatMap((g) => g.modules)
+// A pentest is only meaningful if it probes every class of exposure, so
+// every scan runs the full module battery -- there is no per-module opt
+// out. This list is sent as-is on submit; the modules section below is a
+// read-only catalogue that explains what each stage does.
+const ALL_MODULES = DAST_MODULE_GROUPS.flatMap((g) => g.modules.map((m) => m.name))
 
 export function NewScanPage() {
   const navigate = useNavigate()
   const location = useLocation()
 
   const [target, setTarget] = useState(() => (location.state as { target?: string } | null)?.target ?? '')
-  const [selectedModules, setSelectedModules] = useState<Set<string>>(new Set(ALL_MODULES))
+  const [expandedModule, setExpandedModule] = useState<string | null>(null)
   const [authMode, setAuthMode] = useState<AuthMode>('self')
   const [confirmAuthorized, setConfirmAuthorized] = useState('')
   const [authorizationPath, setAuthorizationPath] = useState('')
@@ -45,19 +48,11 @@ export function NewScanPage() {
     (authMode === 'file' && authorizationPath.trim().length > 0)
   const canSubmit = target.trim().length > 0 && authorizationGiven && !startScan.isPending
 
-  function toggleModule(name: string, checked: boolean) {
-    setSelectedModules((prev) => {
-      const next = new Set(prev)
-      checked ? next.add(name) : next.delete(name)
-      return next
-    })
-  }
-
   function handleSubmit() {
     if (!canSubmit) return
     startScan.mutate({
       target: target.trim(),
-      modules: Array.from(selectedModules),
+      modules: ALL_MODULES,
       username: username || undefined,
       password: password || undefined,
       protected_url: protectedUrl || undefined,
@@ -106,41 +101,47 @@ export function NewScanPage() {
         <Card>
           <CardHeader
             title="Modules"
-            subtitle={`${selectedModules.size} of ${ALL_MODULES.length} selected`}
-            action={
-              <div className="flex gap-1.5">
-                <button
-                  className="text-xs font-medium text-accent hover:underline"
-                  onClick={() => setSelectedModules(new Set(ALL_MODULES))}
-                >
-                  All
-                </button>
-                <span className="text-xs text-text-muted">/</span>
-                <button
-                  className="text-xs font-medium text-accent hover:underline"
-                  onClick={() => setSelectedModules(new Set())}
-                >
-                  None
-                </button>
-              </div>
-            }
+            subtitle={`All ${ALL_MODULES.length} modules run on every scan — click any to see what it does`}
+            action={<ShieldCheck className="size-4 text-accent" />}
           />
           <CardBody className="space-y-4">
+            <div className="flex items-start gap-2 rounded-lg border border-accent/20 bg-accent-soft px-3 py-2.5 text-xs text-text-muted">
+              <Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent-text" />
+              <span>
+                A thorough pentest surfaces every class of exposure, so DBAS runs the full battery on every
+                target. In intelligent mode a module is automatically skipped only when the target has no
+                surface for it (e.g. no forms means no SQL injection to test) — never by manual toggle.
+              </span>
+            </div>
             {DAST_MODULE_GROUPS.map((group) => (
               <div key={group.label}>
                 <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted">
                   <Layers className="size-3.5" />
                   {group.label}
                 </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {group.modules.map((m) => (
-                    <Checkbox
-                      key={m}
-                      label={m}
-                      checked={selectedModules.has(m)}
-                      onChange={(v) => toggleModule(m, v)}
-                    />
-                  ))}
+                <div className="space-y-1.5">
+                  {group.modules.map((m) => {
+                    const isOpen = expandedModule === m.name
+                    return (
+                      <div key={m.name} className="overflow-hidden rounded-lg border border-border bg-bg">
+                        <button
+                          className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface-alt"
+                          onClick={() => setExpandedModule(isOpen ? null : m.name)}
+                          aria-expanded={isOpen}
+                        >
+                          <span className="text-sm font-medium text-text">{m.name}</span>
+                          <ChevronDown
+                            className={cn('size-4 shrink-0 text-text-muted transition-transform', isOpen && 'rotate-180')}
+                          />
+                        </button>
+                        {isOpen && (
+                          <p className="border-t border-border px-3 py-2.5 text-xs leading-relaxed text-text-muted">
+                            {m.description}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             ))}
@@ -225,7 +226,7 @@ export function NewScanPage() {
           <p className="text-xs text-text-muted">
             {!authorizationGiven
               ? 'Authorization is required before a scan can launch.'
-              : `Ready to scan ${target || 'target'} with ${selectedModules.size} module(s).`}
+              : `Ready to scan ${target || 'target'} across all ${ALL_MODULES.length} modules.`}
           </p>
           <Button size="lg" icon={<Sparkles className="size-4" />} disabled={!canSubmit} loading={startScan.isPending} onClick={handleSubmit}>
             Launch Scan

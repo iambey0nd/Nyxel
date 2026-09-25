@@ -1,17 +1,20 @@
 import { useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
-import { Check, FileArchive, Layers, Sparkles, UploadCloud, X } from 'lucide-react'
+import { Check, ChevronDown, FileArchive, Layers, ShieldCheck, Sparkles, UploadCloud, X } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
-import { Checkbox } from '../components/ui/Misc'
 import { Spinner } from '../components/ui/Misc'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
+import { cn } from '../lib/utils'
 import { api, ApiError } from '../lib/api'
 import { SAST_MODULE_GROUPS, type ScanStartRequest } from '../lib/types'
 
-const ALL_MODULES = SAST_MODULE_GROUPS.flatMap((g) => g.modules)
+// Every module runs on every code review -- no per-module opt out. This
+// list is sent as-is on submit; the modules section is a read-only
+// catalogue that explains what each does.
+const ALL_MODULES = SAST_MODULE_GROUPS.flatMap((g) => g.modules.map((m) => m.name))
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -33,7 +36,7 @@ export function CodeReviewScanPage() {
   const [file, setFile] = useState<File | null>(null)
   const [uploadedPath, setUploadedPath] = useState<string | null>(rescan?.path ?? null)
   const [rescanFilename, setRescanFilename] = useState<string | null>(rescan?.filename ?? null)
-  const [selectedModules, setSelectedModules] = useState<Set<string>>(new Set(ALL_MODULES))
+  const [expandedModule, setExpandedModule] = useState<string | null>(null)
   const [authMode, setAuthMode] = useState<AuthMode>('self')
   const [confirmAuthorized, setConfirmAuthorized] = useState('')
   const [authorizationPath, setAuthorizationPath] = useState('')
@@ -71,20 +74,12 @@ export function CodeReviewScanPage() {
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
-  function toggleModule(name: string, checked: boolean) {
-    setSelectedModules((prev) => {
-      const next = new Set(prev)
-      checked ? next.add(name) : next.delete(name)
-      return next
-    })
-  }
-
   function handleSubmit() {
     if (!canSubmit || !uploadedPath) return
     startScan.mutate({
       target: uploadedPath,
       scan_mode: 'SAST',
-      modules: Array.from(selectedModules),
+      modules: ALL_MODULES,
       confirm_authorized: authMode === 'self' ? confirmAuthorized.trim() : undefined,
       authorization_path: authMode === 'file' ? authorizationPath.trim() : undefined,
       codebase_filename: displayName ?? undefined,
@@ -165,30 +160,46 @@ export function CodeReviewScanPage() {
         <Card>
           <CardHeader
             title="Modules"
-            subtitle={`${selectedModules.size} of ${ALL_MODULES.length} selected`}
-            action={
-              <div className="flex gap-1.5">
-                <button className="text-xs font-medium text-accent hover:underline" onClick={() => setSelectedModules(new Set(ALL_MODULES))}>
-                  All
-                </button>
-                <span className="text-xs text-text-muted">/</span>
-                <button className="text-xs font-medium text-accent hover:underline" onClick={() => setSelectedModules(new Set())}>
-                  None
-                </button>
-              </div>
-            }
+            subtitle={`All ${ALL_MODULES.length} modules run on every code review — click any to see what it does`}
+            action={<ShieldCheck className="size-4 text-accent" />}
           />
           <CardBody className="space-y-4">
+            <div className="flex items-start gap-2 rounded-lg border border-accent/20 bg-accent-soft px-3 py-2.5 text-xs text-text-muted">
+              <Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent-text" />
+              <span>
+                A complete code review checks both the code you wrote and the dependencies you pulled in, so
+                DBAS runs the full static-analysis battery on every upload.
+              </span>
+            </div>
             {SAST_MODULE_GROUPS.map((group) => (
               <div key={group.label}>
                 <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted">
                   <Layers className="size-3.5" />
                   {group.label}
                 </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {group.modules.map((m) => (
-                    <Checkbox key={m} label={m} checked={selectedModules.has(m)} onChange={(v) => toggleModule(m, v)} />
-                  ))}
+                <div className="space-y-1.5">
+                  {group.modules.map((m) => {
+                    const isOpen = expandedModule === m.name
+                    return (
+                      <div key={m.name} className="overflow-hidden rounded-lg border border-border bg-bg">
+                        <button
+                          className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface-alt"
+                          onClick={() => setExpandedModule(isOpen ? null : m.name)}
+                          aria-expanded={isOpen}
+                        >
+                          <span className="text-sm font-medium text-text">{m.name}</span>
+                          <ChevronDown
+                            className={cn('size-4 shrink-0 text-text-muted transition-transform', isOpen && 'rotate-180')}
+                          />
+                        </button>
+                        {isOpen && (
+                          <p className="border-t border-border px-3 py-2.5 text-xs leading-relaxed text-text-muted">
+                            {m.description}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             ))}
@@ -209,7 +220,7 @@ export function CodeReviewScanPage() {
                 ? 'Uploading and extracting archive…'
                 : !authorizationGiven
                   ? 'Authorization is required before a scan can launch.'
-                  : `Ready to scan ${displayName} with ${selectedModules.size} module(s).`}
+                  : `Ready to scan ${displayName} across all ${ALL_MODULES.length} modules.`}
           </p>
           <Button size="lg" icon={<Sparkles className="size-4" />} disabled={!canSubmit} loading={startScan.isPending} onClick={handleSubmit}>
             Launch Scan

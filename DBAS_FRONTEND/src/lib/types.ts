@@ -198,38 +198,165 @@ export interface DiscoveredAsset {
   last_seen: string
 }
 
-// The full set of DAST module names the backend can register, grouped for
-// the New Scan page's module picker. Keep in sync with server.py's dast_map.
+export interface ModuleInfo {
+  name: string
+  description: string
+}
+
 // The SAST modules the backend can register for a Code Review scan (see
 // server.py's sast_map). Several display names in that map alias to the
 // same underlying module class -- only listing the two distinct ones here
 // rather than presenting fake-separate toggles for what's really one scan.
-export const SAST_MODULE_GROUPS: { label: string; modules: string[] }[] = [
+// Like the DAST catalogue below, this is presentational: every module runs
+// on every code review, so it explains what each does rather than offering
+// a per-module toggle.
+export const SAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
   {
     label: 'Static Analysis',
-    modules: ['Codebase Scanner', 'SCA Dependency Scanner'],
+    modules: [
+      {
+        name: 'Codebase Scanner',
+        description:
+          'Runs Semgrep-backed static analysis plus a built-in secret scanner over your source to find code-level vulnerabilities — SQL injection, command injection, insecure deserialization, unsafe XSS sinks, and the like — along with hardcoded credentials and API keys.',
+      },
+      {
+        name: 'SCA Dependency Scanner',
+        description:
+          'Software Composition Analysis: audits the project’s declared dependencies against known-vulnerability databases and flags any package version with a published CVE, so you catch risk you inherited rather than wrote.',
+      },
+    ],
   },
 ]
 
-export const DAST_MODULE_GROUPS: { label: string; modules: string[] }[] = [
+// The full set of DAST module names the backend can register, grouped for
+// the New Scan page's module catalogue. Keep in sync with server.py's
+// dast_map.
+// Every module in this catalogue runs on every DAST scan -- there is no
+// per-module opt in/out. A meaningful pentest surfaces every class of
+// exposure, so the tool always runs the full battery (recon-driven
+// filtering still skips a module when the target has no surface for it,
+// e.g. no forms -> no SQLi probing, but that's automatic, not a user
+// toggle). This structure is presentational: it tells the user what will
+// run and what each stage looks for.
+export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
   {
     label: 'Reconnaissance',
-    modules: ['Automated Reconnaissance'],
+    modules: [
+      {
+        name: 'Automated Reconnaissance',
+        description:
+          'Crawls the target and maps its attack surface — pages, forms, input parameters, JavaScript-declared endpoints — and fingerprints the tech stack and any WAF. Runs first on every scan; every other module tests the surface it discovers.',
+      },
+    ],
   },
   {
     label: 'Injection & Access Control',
-    modules: ['SQL Injection Scanner', 'XSS Scanner', 'IDOR Tester', 'LFI Tester', 'Open Redirect Checker'],
+    modules: [
+      {
+        name: 'SQL Injection Scanner',
+        description:
+          'Tests URL parameters and form fields for SQL injection using error-based, boolean-blind, and time-based techniques across MySQL, PostgreSQL, MSSQL, Oracle, and other engines. Read-only probes — never modifies data.',
+      },
+      {
+        name: 'XSS Scanner',
+        description:
+          'Tests reflected cross-site scripting in URL parameters and forms, and confirms a payload actually executes in the page rather than just being echoed back — so it reports real XSS, not harmless reflections.',
+      },
+      {
+        name: 'IDOR Tester',
+        description:
+          'Probes for Insecure Direct Object References — reaching another user’s records by manipulating IDs in requests. Strongest when a second account’s session is supplied, so it can prove cross-user access.',
+      },
+      {
+        name: 'LFI Tester',
+        description:
+          'Local File Inclusion and path traversal — attempts to read server-side files (e.g. /etc/passwd, config files) through parameters that build file paths from user input.',
+      },
+      {
+        name: 'Open Redirect Checker',
+        description:
+          'Checks redirect parameters for unvalidated destinations that could bounce a user to an attacker-controlled site — the mechanism behind many phishing and OAuth-token-theft chains.',
+      },
+    ],
   },
   {
     label: 'Web Perimeter',
-    modules: ['CORS Misconfiguration Checker', 'SSRF Tester', 'HTTP Smuggling Tester', 'File Upload Tester'],
+    modules: [
+      {
+        name: 'CORS Misconfiguration Checker',
+        description:
+          'Tests the Cross-Origin Resource Sharing policy for overly permissive rules (e.g. reflected or wildcard origins with credentials) that would let a malicious site read a logged-in user’s responses.',
+      },
+      {
+        name: 'SSRF Tester',
+        description:
+          'Server-Side Request Forgery — tries to make the server fetch internal or cloud-metadata URLs it should never reach, reporting confirmed hits and, separately, weaker signals that need manual review.',
+      },
+      {
+        name: 'HTTP Smuggling Tester',
+        description:
+          'Probes for request-smuggling signals caused by front-end and back-end servers disagreeing on where one request ends (CL.TE / TE.CL), which can poison other users’ requests.',
+      },
+      {
+        name: 'File Upload Tester',
+        description:
+          'Tests upload endpoints for missing file-type and content restrictions that would allow a malicious file (e.g. a web shell) to be uploaded and served.',
+      },
+    ],
   },
   {
     label: 'Authentication & Sessions',
-    modules: ['Credential Stuffing Tester', 'Dictionary Attack', 'Rainbow Table Attack', 'Session Security Tester', 'JWT Tester'],
+    modules: [
+      {
+        name: 'Credential Stuffing Tester',
+        description:
+          'Replays known breached username/password pairs against the login to detect password reuse and the absence of protections like lockout or MFA.',
+      },
+      {
+        name: 'Dictionary Attack',
+        description:
+          'Attempts a wordlist of common passwords against a known username to find weak credentials, with human-like pacing to mirror a realistic attacker.',
+      },
+      {
+        name: 'Rainbow Table Attack',
+        description:
+          'Assesses exposure to precomputed-hash cracking — whether leaked or weakly-hashed credentials could be reversed offline.',
+      },
+      {
+        name: 'Session Security Tester',
+        description:
+          'Checks session handling for fixation (session ID not rotated after login), token replay after logout, concurrent-session limits, and idle timeout.',
+      },
+      {
+        name: 'JWT Tester',
+        description:
+          'Tests JSON Web Tokens for weak signing secrets, acceptance of alg=none (unsigned tokens), and kid-header abuse — flaws that let an attacker forge their own tokens.',
+      },
+    ],
   },
   {
     label: 'Bot & Abuse Defenses',
-    modules: ['Bot Detection Evaluator', 'API Abuse Tester', 'Fairness Under Pressure', 'Distributed Attack Assessor'],
+    modules: [
+      {
+        name: 'Bot Detection Evaluator',
+        description:
+          'Measures whether the target detects and blocks automated (bot) traffic, and how easily those defenses are bypassed with evasion techniques.',
+      },
+      {
+        name: 'API Abuse Tester',
+        description:
+          'Stress-tests endpoints for missing rate limiting and abuse controls — whether the app will keep serving a flood of requests that should have been throttled.',
+      },
+      {
+        name: 'Fairness Under Pressure',
+        description:
+          'Compares how the app treats legitimate versus attack traffic under load — whether its defenses degrade honest users while letting abuse through.',
+      },
+      {
+        name: 'Distributed Attack Assessor',
+        description:
+          'Assesses resilience to IP-diversified, distributed request patterns (via Tor or a proxy pool when available, with an honest single-IP fallback otherwise).',
+      },
+    ],
   },
 ]
