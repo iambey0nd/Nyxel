@@ -147,8 +147,16 @@ rules:
           # Excludes obvious test/placeholder values (test-*, *-invalid*,
           # DO_NOT_LOG, etc.) and bare URLs -- a value that announces itself
           # as fake, or that's a well-known endpoint URL, isn't a leaked
-          # credential no matter what the variable is named.
-          regex: (?i)^(?!.*(?:test|fake|dummy|mock|example|sample|placeholder|invalid|changeme|xxx|leaky|redacted|removed|todo|fixme|do_not_log|your[-_]))(?!https?://)(?!.*\s)(?!.*[{}])(?!^\[.*\]$).{8,256}$
+          # credential no matter what the variable is named. Also excludes
+          # plain lowercase "slug" strings (letters/digits/hyphens only, e.g.
+          # 'wm-anon-claim-token') -- confirmed in practice: a variable like
+          # ANON_CLAIM_TOKEN_KEY (a localStorage KEY NAME that happens to
+          # describe what it stores) holding a value like that is a storage
+          # key label, not a credential. Real secrets, whether human-chosen
+          # or machine-generated, essentially never take this exact shape --
+          # they carry digits/mixed case/symbols, or are random-looking
+          # high-entropy strings, or are base64/hex/JWT-shaped.
+          regex: (?i)^(?!.*(?:test|fake|dummy|mock|example|sample|placeholder|invalid|changeme|xxx|leaky|redacted|removed|todo|fixme|do_not_log|your[-_]))(?!https?://)(?!.*\s)(?!.*[{}])(?!^\[.*\]$)(?!^[a-z][a-z-]*$).{8,256}$
     paths:
       exclude:
         - "**/__tests__/**"
@@ -253,8 +261,16 @@ rules:
           # Excludes obvious test/placeholder values (test-*, *-invalid*,
           # DO_NOT_LOG, etc.) and bare URLs -- a value that announces itself
           # as fake, or that's a well-known endpoint URL, isn't a leaked
-          # credential no matter what the variable is named.
-          regex: (?i)^(?!.*(?:test|fake|dummy|mock|example|sample|placeholder|invalid|changeme|xxx|leaky|redacted|removed|todo|fixme|do_not_log|your[-_]))(?!https?://)(?!.*\s)(?!.*[{}])(?!^\[.*\]$).{8,256}$
+          # credential no matter what the variable is named. Also excludes
+          # plain lowercase "slug" strings (letters/digits/hyphens only, e.g.
+          # 'wm-anon-claim-token') -- confirmed in practice: a variable like
+          # ANON_CLAIM_TOKEN_KEY (a localStorage KEY NAME that happens to
+          # describe what it stores) holding a value like that is a storage
+          # key label, not a credential. Real secrets, whether human-chosen
+          # or machine-generated, essentially never take this exact shape --
+          # they carry digits/mixed case/symbols, or are random-looking
+          # high-entropy strings, or are base64/hex/JWT-shaped.
+          regex: (?i)^(?!.*(?:test|fake|dummy|mock|example|sample|placeholder|invalid|changeme|xxx|leaky|redacted|removed|todo|fixme|do_not_log|your[-_]))(?!https?://)(?!.*\s)(?!.*[{}])(?!^\[.*\]$)(?!^[a-z][a-z-]*$).{8,256}$
     paths:
       exclude:
         - "**/__tests__/**"

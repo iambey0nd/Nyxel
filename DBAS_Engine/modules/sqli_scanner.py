@@ -189,9 +189,20 @@ class SQLiScannerModule(BaseModule):
         except requests.RequestException:
             return "", 0, 0
 
-    def _test_error_based(self, base_url, params):
-        """Test for error-based SQL injection."""
+    def _test_error_based(self, base_url, params, baseline_text=""):
+        """
+        Test for error-based SQL injection.
+
+        Checked against the page's own unmodified baseline response first:
+        several "Generic" patterns here (r"database error", r"invalid.*?query")
+        are broad enough to legitimately appear in an app's ordinary copy
+        (a help page, a generic validation message) with nothing to do with
+        SQL. Without ruling out "this text was already on the page before
+        we sent any payload," the very first payload against such a page
+        would misfire as a Critical SQLi finding on every parameter.
+        """
         findings = []
+        baseline_db_type = self._detect_sql_error(baseline_text) if baseline_text else None
         for param_name, param_values in params.items():
             original_value = param_values[0] if param_values else ""
             for payload in ERROR_PAYLOADS:
@@ -213,6 +224,11 @@ class SQLiScannerModule(BaseModule):
                         test_url = urlunparse(parsed._replace(query=query_string))
                         resp = self.session.get(test_url, timeout=self.req_timeout, verify=False)
                     db_type = self._detect_sql_error(resp.text)
+                    if db_type and db_type == baseline_db_type:
+                        # This exact error pattern was already present before
+                        # we injected anything -- not evidence of anything we
+                        # caused.
+                        continue
                     if db_type:
                         finding = {
                             "type": "error_based",
@@ -543,6 +559,15 @@ class SQLiScannerModule(BaseModule):
             method = form["method"]
             base_data = form["base_data"]
 
+            try:
+                if method == "POST":
+                    baseline_resp = self.session.post(action, data=base_data, timeout=self.req_timeout, verify=False)
+                else:
+                    baseline_resp = self.session.get(action, params=base_data, timeout=self.req_timeout, verify=False)
+                baseline_db_type = self._detect_sql_error(baseline_resp.text)
+            except requests.RequestException:
+                baseline_db_type = None
+
             for field in form["testable_fields"]:
                 for payload in ERROR_PAYLOADS[:5]:  # Use fewer payloads for forms to reduce noise
                     form_data = base_data.copy()
@@ -553,6 +578,8 @@ class SQLiScannerModule(BaseModule):
                         else:
                             resp = self.session.get(action, params=form_data, timeout=self.req_timeout, verify=False)
                         db_type = self._detect_sql_error(resp.text)
+                        if db_type and db_type == baseline_db_type:
+                            continue
                         if db_type:
                             finding = {
                                 "type": "error_based_post" if method == "POST" else "error_based_form_get",
@@ -620,13 +647,15 @@ class SQLiScannerModule(BaseModule):
                 baseline_resp = self.session.get(url, timeout=self.req_timeout, verify=False)
                 baseline_elapsed = time.time() - start_baseline
                 baseline_len = len(baseline_resp.text)
+                baseline_text = baseline_resp.text
             except Exception:
                 baseline_elapsed = 0.5  # fallback
                 baseline_len = 0
+                baseline_text = ""
 
             if params:
                 print(f"    [SQLi Scanner] Testing parameters on: {url} (Baseline Latency: {round(baseline_elapsed, 2)}s)")
-                all_findings["error_based"].extend(self._test_error_based(url, params))
+                all_findings["error_based"].extend(self._test_error_based(url, params, baseline_text=baseline_text))
                 all_findings["boolean_based"].extend(self._test_boolean_based(url, params, baseline_len=baseline_len))
                 all_findings["time_based"].extend(self._test_time_based(url, params, baseline_elapsed=baseline_elapsed))
             

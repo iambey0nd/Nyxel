@@ -463,6 +463,28 @@ class CodebaseScannerModule(BaseModule):
                 # rather than helping find them.
                 noisy_registry_rules = [
                     "--exclude-rule", "javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag",
+                    # Confirmed against a real nginx.conf (multiple `location`
+                    # blocks, each independently restating its own header set --
+                    # standard practice, since add_header in a location block
+                    # does not inherit from server/http context once that
+                    # location uses add_header at all): this rule doesn't scope
+                    # "redefinition" to a single block, so it flags the SAME
+                    # header name appearing in two unrelated location blocks
+                    # identically to a real same-block duplicate (which nginx
+                    # would silently resolve to only the last value, an actual
+                    # bug). On that file it produced 57 of 67 total findings
+                    # (85%) for entirely safe, intentional per-location headers.
+                    "--exclude-rule", "generic.nginx.security.header-redefinition.header-redefinition",
+                    # Same file: flags every reverse-proxy `location` block
+                    # missing an `internal;` directive, but that directive is
+                    # for routes ONLY ever reached via an internal redirect
+                    # (error_page, X-Accel-Redirect) -- not for a public-facing
+                    # API gateway route a client hits directly, which is the
+                    # overwhelmingly common shape of a `location /api/ { proxy_pass ... }`
+                    # block. Marking those `internal` would break the proxy, so
+                    # this rule's "fix" is actively wrong for the standard
+                    # pattern it fires on.
+                    "--exclude-rule", "generic.nginx.security.missing-internal.missing-internal",
                 ]
                 base_cmd = [self._get_semgrep_path(), "scan", "--no-git-ignore", "--json", "--quiet"] + test_path_excludes + noisy_registry_rules
                 registry_cmd = base_cmd + ["--config", rules_path, "--config", "p/security-audit", "--config", "p/secrets"] + scan_targets
