@@ -25,7 +25,6 @@ class FairnessTesterModule(BaseModule):
             "attack_blocked": 0
         }
         self.stats_lock = threading.Lock()
-        self._bypass_poc_logged = False  # Ensures only one PoC is generated per run
         self.username = self.config.get("username", "testuser")
         self.password = self.config.get("password", "testpass")
         self.username_field = self.config.get("username_field", "username")
@@ -78,16 +77,17 @@ class FairnessTesterModule(BaseModule):
                 if resp.status_code in [403, 429, 503]:
                     self.record_result("attack", False)
                 else:
+                    # NOT itself evidence of a bypass -- an ordinary login
+                    # form returns 200 "invalid credentials" for essentially
+                    # every failed attempt, since most brute-force defenses
+                    # (account lockout, exponential backoff, CAPTCHA-after-N)
+                    # only engage after a volume threshold, not on request
+                    # #1. Logging a PoC here on the very first non-blocked
+                    # attempt reported "no defense" against ordinary, healthy
+                    # login forms. The actual verdict is decided once in
+                    # run(), from the aggregate pass rate across the whole
+                    # attack volume -- see there for why.
                     self.record_result("attack", True)
-                    # Only log ONE representative PoC for the first bypass, not one per request
-                    with self.stats_lock:
-                        if not self._bypass_poc_logged:
-                            self._bypass_poc_logged = True
-                            req_data = {
-                                "url": self.target, "method": "POST",
-                                "data": {self.username_field: fake_user, self.password_field: fake_pass}
-                            }
-                            self.log_poc_event("False_Negative_Bypass", req_data, "No defense triggered on brute force")
             except requests.RequestException:
                 self.record_result("attack", False)
 
@@ -106,11 +106,28 @@ class FairnessTesterModule(BaseModule):
         
         legit_total = max(1, self.metrics["legit_total"])
         attack_total = max(1, self.metrics["attack_total"])
-        
+
         fpr = (self.metrics["legit_blocked"] / legit_total) * 100
         fnr = (self.metrics["attack_passed"] / attack_total) * 100
         score = 100 - (fpr * 1.5) - (fnr * 0.5)
-        
+
+        # Gated on the AGGREGATE pass rate across the full attack volume,
+        # not a single request -- a healthy target's defense (lockout,
+        # backoff, CAPTCHA) typically only engages after a volume
+        # threshold, so judging "no defense" from attempt #1 flagged
+        # ordinary login forms as vulnerable. Requiring both a high pass
+        # rate AND a real volume of attempts (not just 1-2 that happened
+        # to land before a lock-out) makes this closer to what "no defense
+        # observed across a sustained attack" actually means.
+        if self.metrics["attack_total"] >= 20 and fnr >= 80:
+            self.log_poc_event(
+                "False_Negative_Bypass",
+                {"url": self.target, "method": "POST", "data": {self.username_field: "<random>", self.password_field: "<random>"}},
+                f"{self.metrics['attack_passed']}/{self.metrics['attack_total']} brute-force attempts "
+                f"({round(fnr, 1)}%) were not blocked (no 403/429/503) across the full attack volume — "
+                f"no rate-limiting or lockout observed to engage",
+            )
+
         self.results = {
             "metrics": self.metrics,
             "false_positive_rate": round(fpr, 2),

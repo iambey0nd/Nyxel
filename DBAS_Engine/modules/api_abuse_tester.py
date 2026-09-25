@@ -106,9 +106,24 @@ class APIAbuseTesterModule(BaseModule):
 
         self.results["rate_limit_test"] = rl_stats
 
-        # Check if rate limits were missing (no 429s)
-        if 429 not in rl_stats["status_distribution"]:
-            self.results["vulnerability"] = "No Rate Limiting Enforced (429 not seen)."
+        # Many real targets throttle without ever returning a literal 429 --
+        # a WAF/load balancer commonly answers with 403 or 503 instead, and
+        # some just drop the connection under load (surfaced here as the
+        # "FAILED" bucket -- see _make_request's exception fallback). Only
+        # checking for 429 declared "No Rate Limiting Enforced" against
+        # targets that were actually throttling the whole time, just not
+        # with that specific status code.
+        status_dist = rl_stats["status_distribution"]
+        throttle_status_hits = sum(status_dist.get(code, 0) for code in (429, 403, 503))
+        # A meaningful fraction of dropped/reset connections under load is
+        # itself a (blunter) form of throttling; a handful of FAILED
+        # entries is more likely ordinary network flakiness, so this
+        # requires a real proportion of the volume, not just one.
+        dropped_connection_hits = status_dist.get("FAILED", 0)
+        throttle_signal = throttle_status_hits > 0 or dropped_connection_hits > rl_stats["volume"] * 0.1
+
+        if not throttle_signal:
+            self.results["vulnerability"] = "No Rate Limiting Enforced (no 429/403/503 or connection drops seen)."
             # This finding must be logged as a PoC event, not just set on
             # self.results: the client-facing PDF report is built exclusively
             # from poc_results (see report_manager.py's
@@ -122,8 +137,8 @@ class APIAbuseTesterModule(BaseModule):
                     "method": "GET",
                     "headers": dict(self.session.headers),
                 },
-                f"No HTTP 429 seen across {rl_stats['volume']} requests "
-                f"({rl_stats['rps']} req/s) — rate limiting appears absent.",
+                f"No throttling signal (429/403/503, or a meaningful rate of dropped connections) seen "
+                f"across {rl_stats['volume']} requests ({rl_stats['rps']} req/s) — rate limiting appears absent.",
                 severity="Medium",
             )
 

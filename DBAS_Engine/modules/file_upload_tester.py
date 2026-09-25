@@ -191,13 +191,24 @@ class FileUploadTesterModule(BaseModule):
         `php_marker` is the literal source text that would survive if the
         server served the file as static content instead of running it.
         """
+        import html as _html
         try:
             resp = self.session.get(url, timeout=self.req_timeout, verify=False)
         except requests.RequestException:
             return None
         if resp.status_code != 200 or f"DBAS_UPLOAD_{canary}" not in resp.text:
             return None
-        if php_marker in resp.text:
+        # The payload is a literal echo of the canary string, so the
+        # canary substring alone is identical whether the server actually
+        # RAN it or just reflected/previewed the uploaded content back --
+        # only the wrapper syntax around it differs. Checking for the
+        # exact raw source string alone missed the common case of a
+        # preview/reflection endpoint HTML-escaping the response (`<`
+        # becomes `&lt;`, etc.): the canary substring survives escaping,
+        # but the literal `php_marker` no longer matches, and the old
+        # check misread that as proof of execution -- a Critical RCE
+        # finding for what was actually just an escaped echo.
+        if php_marker in resp.text or _html.escape(php_marker) in resp.text:
             return "stored_unexecuted"
         return "executed"
 

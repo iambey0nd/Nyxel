@@ -1,5 +1,6 @@
 import sys
 import os
+import re
 import requests
 import time
 import threading
@@ -91,24 +92,37 @@ class SessionAuditorModule(BaseModule):
         except requests.RequestException:
             return None, None
 
+    # Cookie names commonly used for an actual session identifier -- used
+    # to restrict the fixation check to plausible session cookies instead
+    # of every cookie present. A persistent locale/consent/analytics
+    # cookie (which legitimately survives a login POST unchanged) would
+    # otherwise make same_cookies stay True on almost any real site,
+    # regardless of whether the SESSION cookie itself was ever rotated.
+    _SESSION_COOKIE_NAME_RE = re.compile(r"(?i)sess|sid$|^sid|auth|token|connect\.sid")
+
     def test_fixation(self):
         s = requests.Session()
         try:
             initial_resp = s.get(self.target, timeout=self.req_timeout)
             self._check_cookie_flags(initial_resp)
             init_cookies = s.cookies.get_dict()
+            session_cookie_names = {k for k in init_cookies if self._SESSION_COOKIE_NAME_RE.search(k)}
+            if not session_cookie_names:
+                return True, "No session-identifier-shaped cookie found before login -- nothing to check for fixation."
+
             u_f = self.config.get('username_field', 'username')
             p_f = self.config.get('password_field', 'password')
+
             login_resp = s.post(self.target, data={u_f: self.username, p_f: self.password}, timeout=self.req_timeout, allow_redirects=False)
             self._check_cookie_flags(login_resp)
             post_cookies = s.cookies.get_dict()
-            
+
             same_cookies = True
-            for k in init_cookies:
+            for k in session_cookie_names:
                 if k in post_cookies and init_cookies[k] != post_cookies[k]:
                     same_cookies = False
                     break
-                    
+
             if same_cookies and init_cookies:
                 u_f = self.config.get('username_field', 'username')
                 req_data = {"url": self.target, "method": "POST", "cookies": post_cookies, "data": {u_f: self.username}}

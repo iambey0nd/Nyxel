@@ -112,6 +112,39 @@ class IDORTesterModule(BaseModule):
             has_variety = max(lengths) != min(lengths) if lengths else False
 
             if has_variety:
+                # Reaching ≥2 sequential resources with varying content is
+                # not on its own evidence of broken access control -- a
+                # legitimately PUBLIC resource (a public profile, a blog
+                # post, a product page) behaves identically. The
+                # discriminating question is whether this endpoint is
+                # gated by identity AT ALL: does a request with NO session
+                # get the same access our (possibly authenticated) session
+                # did? If an anonymous request succeeds too, nothing here
+                # is actually authorization-gated, so there's no bypass to
+                # report. Only when access requires a session but doesn't
+                # check WHICH session -- i.e. anonymous is blocked but we
+                # can still enumerate resources beyond our own -- is this
+                # real IDOR evidence, mirroring the sound differential
+                # _test_cross_session_access already uses elsewhere.
+                probe_id = successful_ids[0]
+                probe_url = base_url.rstrip("/") + resource_path.replace("{id}", str(probe_id))
+                try:
+                    anon_resp = requests.get(probe_url, timeout=self.req_timeout, verify=False)
+                    anon_also_succeeds = anon_resp.status_code == 200 and len(anon_resp.text) > 50
+                except requests.RequestException:
+                    anon_also_succeeds = False
+
+                if anon_also_succeeds:
+                    findings.append({
+                        "endpoint": resource_path,
+                        "accessible_ids": successful_ids,
+                        "total_tested": len(test_ids),
+                        "responses": responses,
+                        "vulnerability": "Resource not gated by identity at all (anonymous access also succeeds) "
+                                         "— sequential access alone isn't evidence of an authorization bypass here",
+                    })
+                    return findings
+
                 finding = {
                     "endpoint": resource_path,
                     "accessible_ids": successful_ids,
@@ -131,7 +164,8 @@ class IDORTesterModule(BaseModule):
                 }
                 self.log_poc_event(
                     "IDOR", req_data,
-                    f"IDOR on {resource_path} — accessed IDs: {successful_ids}",
+                    f"IDOR on {resource_path} — accessed IDs: {successful_ids} "
+                    f"(confirmed access-gated: anonymous request to the same resource was refused)",
                     severity="High"
                 )
 

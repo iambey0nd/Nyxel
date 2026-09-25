@@ -64,10 +64,20 @@ class OpenRedirectCheckerModule(BaseModule):
         return "Open Redirect Checker"
 
     def _is_external_redirect(self, response, target_domain):
-        """Check if the response redirects to an external domain."""
+        """
+        Check if the response redirects to an external domain THAT ACTUALLY
+        REFLECTS OUR INJECTED PAYLOAD -- checking only "did it redirect
+        somewhere external" would flag any endpoint that unconditionally
+        3xx-redirects off-site regardless of the parameter (an outbound-
+        link tracker, an SSO bounce, an apex-to-marketing-domain redirect)
+        as an open redirect, even when the injected value was ignored
+        entirely. Every payload in EXTERNAL_TARGETS targets "evil.com" (via
+        various encoding/bypass tricks), so requiring that marker in the
+        redirect target is what actually proves the parameter drove it.
+        """
         if response.status_code in [301, 302, 303, 307, 308]:
             location = response.headers.get("Location", "")
-            if location:
+            if location and "evil.com" in location.lower():
                 try:
                     redirect_parsed = urlparse(location)
                     redirect_host = redirect_parsed.hostname or ""
