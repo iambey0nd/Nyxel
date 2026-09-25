@@ -130,41 +130,43 @@ class Domain(Base):
 
 class GithubConnection(Base):
     """
-    One connected GitHub account per DBAS user, so Code Review can import a
-    repo directly instead of requiring a manual zip upload. The OAuth
-    access token is the only real secret DBAS stores in this database --
-    see core/github_integration.py's encrypt_token()/decrypt_token() for
-    how it's protected at rest (Fernet, with a locally-generated key
-    mirroring the pattern core/authorization.py and core/auth/security.py
-    already use for their own signing keys).
+    One connected GitHub App installation per DBAS user, so Code Review can
+    import a repo directly instead of requiring a manual zip upload.
 
-    token_expires_at / encrypted_refresh_token are nullable because
-    whether GitHub issues an expiring token at all depends on the
-    operator's OAuth App having "Expire user authorization tokens"
-    enabled -- an older/unconfigured app can still return a token that
-    never expires, in which case both stay null and
-    github_integration.ensure_valid_token() treats that as "nothing to
-    refresh," not an error.
+    Deliberately built on a GitHub APP installation, not a plain OAuth App
+    user token: an OAuth App's "repo" scope is all-or-nothing across the
+    whole account (every public AND private repo the user can see) with
+    no way to narrow it, which is far more access than a scanner that
+    only needs to read one repo's source should ever hold. A GitHub App
+    installation is scoped by GitHub itself to exactly the repositories
+    the user selected during install ("All repositories" or specific
+    ones) -- DBAS's own API calls are then physically incapable of
+    reaching anything outside that set, enforced by GitHub, not by DBAS's
+    own restraint.
+
+    No user token is stored here at all, encrypted or otherwise -- unlike
+    the OAuth flow this replaced, a GitHub App authenticates per-request
+    by minting a short-lived installation access token on demand (see
+    core/github_integration.py's get_installation_token()), signed via a
+    JWT built from the App's own private key (which lives on disk per
+    GITHUB_APP_PRIVATE_KEY_PATH, not in this database at all). Only the
+    installation_id -- an identifier, not a credential -- needs to
+    persist.
     """
     __tablename__ = "github_connections"
 
     id = Column(String, primary_key=True, default=_uuid)
     user_id = Column(String, ForeignKey("users.id"), unique=True, nullable=False)
     user = relationship("User")
-    github_username = Column(String, nullable=False)
-    encrypted_access_token = Column(String, nullable=False)
-    encrypted_refresh_token = Column(String, nullable=True)
-    token_expires_at = Column(DateTime(timezone=True), nullable=True)
-    refresh_token_expires_at = Column(DateTime(timezone=True), nullable=True)
-    scopes = Column(String, nullable=True)
+    installation_id = Column(String, nullable=False)
+    account_login = Column(String, nullable=False)  # the GitHub user/org the App is installed on
+    repository_selection = Column(String, nullable=True)  # "all" | "selected", as GitHub reports it
     connected_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     def to_public_dict(self) -> dict:
-        # Deliberately never includes the token, encrypted or not -- this
-        # is what any API response touching a GithubConnection returns.
         return {
             "id": self.id,
-            "github_username": self.github_username,
-            "scopes": self.scopes,
+            "account_login": self.account_login,
+            "repository_selection": self.repository_selection,
             "connected_at": self.connected_at.isoformat() if self.connected_at else None,
         }

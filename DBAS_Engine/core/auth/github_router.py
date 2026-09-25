@@ -1,9 +1,8 @@
 """
-GitHub OAuth connect/disconnect + repo listing API.
+GitHub App install/uninstall + repo listing API.
 
-See core/github_integration.py's module docstring for the OAuth App
-registration steps an operator needs to do themselves before this works,
-and why a localhost redirect_uri is fine for local/offline dev.
+See core/github_integration.py's module docstring for the GitHub App
+registration steps an operator needs to do themselves before this works.
 """
 import os
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -18,13 +17,13 @@ from ..rate_limit import limiter
 
 router = APIRouter()
 
-_STATE_COOKIE_NAME = "dbas_github_oauth_state"
-# Mirrors auth/router.py's own cookie-security posture: Secure only when
+_STATE_COOKIE_NAME = "dbas_github_install_state"
+# Mirrors router.py's own cookie-security posture: Secure only when
 # DBAS_API_KEY signals a real (non-local-dev) deployment.
 _COOKIE_SECURE = bool(os.getenv("DBAS_API_KEY", ""))
 
-# Where the browser lands after /callback finishes, one way or the other --
-# the Settings page reads the query params to show a success/error toast.
+# Where the browser lands after /callback finishes -- the Settings page
+# reads the query params to show a success/error toast.
 _POST_CONNECT_REDIRECT = os.getenv("DBAS_FRONTEND_URL", "http://localhost:8000") + "/settings"
 
 
@@ -38,75 +37,73 @@ def github_status(user: User = Depends(get_current_user), db: Session = Depends(
     }
 
 
-@router.get("/api/integrations/github/authorize")
-def github_authorize(response: Response, _: User = Depends(require_role("admin", "analyst"))):
+@router.get("/api/integrations/github/install-url")
+def github_install_url(response: Response, _: User = Depends(require_role("admin", "analyst"))):
     if not gh.is_configured():
         raise HTTPException(
             status_code=400,
-            detail="GitHub integration isn't configured on this server — set GITHUB_CLIENT_ID and "
-                   "GITHUB_CLIENT_SECRET (see .env.example).",
+            detail="GitHub integration isn't configured on this server — set GITHUB_APP_ID, "
+                   "GITHUB_APP_SLUG, and GITHUB_APP_PRIVATE_KEY_PATH (see .env.example).",
         )
     state = gh.generate_state()
     response.set_cookie(
         key=_STATE_COOKIE_NAME, value=state, httponly=True, secure=_COOKIE_SECURE,
-        samesite="lax", max_age=600,  # 10 minutes is plenty to complete the redirect round trip
+        samesite="lax", max_age=600,  # 10 minutes is plenty for the install round trip
     )
-    return {"authorize_url": gh.build_authorize_url(state)}
+    return {"install_url": gh.build_install_url(state)}
 
 
 @router.get("/api/integrations/github/callback")
 def github_callback(
     request: Request,
-    code: str = "",
+    installation_id: str = "",
+    setup_action: str = "",
     state: str = "",
-    error: str = "",
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    A real browser navigation (GitHub redirects the user's browser here
-    directly), not a fetch() call -- the DBAS session cookie is still
-    attached automatically since this is a same-origin request, which is
-    why get_current_user works here with no extra wiring. Always redirects
-    back to Settings rather than returning JSON, since there's no frontend
-    JS running on this bare redirect landing to read a JSON body anyway.
+    The GitHub App's Setup URL -- a real browser navigation GitHub
+    redirects the user's browser to after they finish the install/update
+    flow, carrying installation_id and setup_action (install/update) as
+    query params. The DBAS session cookie is still attached automatically
+    since this is a same-origin request, which is why get_current_user
+    works here with no extra wiring.
     """
     def _redirect(qs: str) -> RedirectResponse:
         resp = RedirectResponse(url=f"{_POST_CONNECT_REDIRECT}?{qs}")
         resp.delete_cookie(_STATE_COOKIE_NAME)
         return resp
 
-    if error:
-        return _redirect(f"github=error&reason={error}")
+    if not installation_id:
+        return _redirect("github=error&reason=missing_installation_id")
 
     expected_state = request.cookies.get(_STATE_COOKIE_NAME)
-    if not expected_state or state != expected_state:
+    # setup_action=install always carries state (we set it building the
+    # install URL); setup_action=update (the user re-opened GitHub's own
+    # "configure installation" page and changed repo access, unprompted by
+    # DBAS) has no DBAS-issued state to check against, since that flow
+    # didn't start from our install-url click. Only enforce state when we
+    # actually expect it.
+    if setup_action == "install" and (not expected_state or state != expected_state):
         return _redirect("github=error&reason=state_mismatch")
 
     try:
-        token_data = gh.exchange_code_for_token(code)
-        gh_user = gh.get_authenticated_user(token_data["access_token"])
+        details = gh.get_installation_details(installation_id)
     except gh.GithubIntegrationError:
-        return _redirect("github=error&reason=exchange_failed")
+        return _redirect("github=error&reason=installation_lookup_failed")
 
-    encrypted_refresh = gh.encrypt_token(token_data["refresh_token"]) if token_data.get("refresh_token") else None
     conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
     if conn:
-        conn.github_username = gh_user.get("login", "")
-        conn.encrypted_access_token = gh.encrypt_token(token_data["access_token"])
-        conn.encrypted_refresh_token = encrypted_refresh
-        conn.token_expires_at = token_data.get("expires_at")
-        conn.refresh_token_expires_at = token_data.get("refresh_token_expires_at")
-        conn.scopes = token_data.get("scope", "")
+        conn.installation_id = installation_id
+        conn.account_login = details["account_login"]
+        conn.repository_selection = details["repository_selection"]
     else:
         conn = GithubConnection(
             user_id=user.id,
-            github_username=gh_user.get("login", ""),
-            encrypted_access_token=gh.encrypt_token(token_data["access_token"]),
-            encrypted_refresh_token=encrypted_refresh,
-            token_expires_at=token_data.get("expires_at"),
-            refresh_token_expires_at=token_data.get("refresh_token_expires_at"),
-            scopes=token_data.get("scope", ""),
+            installation_id=installation_id,
+            account_login=details["account_login"],
+            repository_selection=details["repository_selection"],
         )
         db.add(conn)
     db.commit()
@@ -116,26 +113,17 @@ def github_callback(
 
 @router.delete("/api/integrations/github")
 def github_disconnect(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Removes DBAS's own record of the connection. Does NOT uninstall the
+    GitHub App itself -- that's a separate action the user takes on
+    GitHub's side (Settings -> Applications -> Installed GitHub Apps) if
+    they want to fully revoke repo access, which the Settings UI tells
+    them explicitly rather than silently leaving them to wonder."""
     conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
     if conn:
         db.delete(conn)
         db.commit()
-    return {"message": "GitHub account disconnected."}
-
-
-def apply_token_refresh(db: Session, conn: GithubConnection, result: dict):
-    """Persists a refreshed access/refresh token pair from
-    gh.ensure_valid_token() back onto the GithubConnection row -- shared
-    between this router's /repos endpoint and server.py's
-    /api/scan/import-github-repo, since both call ensure_valid_token()
-    before using the token and both need to save it if a refresh happened."""
-    if not result.get("refreshed"):
-        return
-    conn.encrypted_access_token = result["encrypted_access_token"]
-    conn.encrypted_refresh_token = result["encrypted_refresh_token"]
-    conn.token_expires_at = result["expires_at"]
-    conn.refresh_token_expires_at = result["refresh_token_expires_at"]
-    db.commit()
+    return {"message": "GitHub connection removed from DBAS. To fully revoke repository access, "
+                        "uninstall the app from your GitHub account's Installed GitHub Apps settings."}
 
 
 @router.get("/api/integrations/github/repos")
@@ -147,10 +135,9 @@ def github_list_repos(
 ):
     conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
     if not conn:
-        raise HTTPException(status_code=400, detail="No GitHub account connected yet.")
+        raise HTTPException(status_code=400, detail="No GitHub installation connected yet.")
     try:
-        token_result = gh.ensure_valid_token(conn.encrypted_access_token, conn.encrypted_refresh_token, conn.token_expires_at)
-        apply_token_refresh(db, conn, token_result)
-        return gh.list_repos(token_result["access_token"])
+        token = gh.get_installation_token(conn.installation_id)
+        return gh.list_repos(token)
     except gh.GithubIntegrationError as e:
         raise HTTPException(status_code=502, detail=str(e))

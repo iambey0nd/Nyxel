@@ -391,8 +391,8 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
 
 export interface GithubConnectionInfo {
   id: string
-  github_username: string
-  scopes: string | null
+  account_login: string
+  repository_selection: 'all' | 'selected' | null
   connected_at: string
 }
 

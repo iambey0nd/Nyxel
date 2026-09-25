@@ -1,46 +1,65 @@
 """
-GitHub OAuth App integration: connect a GitHub account, list its repos,
-and import one as a Code Review (SAST) scan target.
+GitHub App integration: install DBAS onto specific repos, list them, and
+import one as a Code Review (SAST) scan target.
 
-Requires a GitHub OAuth App the operator registers themselves (this can't
-be done on their behalf -- it grants an app access to their repos, and
-GitHub's OAuth App creation has no API for it, only the website UI). See
-README/.env.example for the exact registration steps. Configure via:
-  GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  -- from the registered OAuth App
-  GITHUB_OAUTH_REDIRECT_URI               -- must exactly match the App's
-                                              "Authorization callback URL"
-                                              (defaults to
-                                              http://localhost:8000/api/integrations/github/callback)
+Built on a GitHub APP installation, not an OAuth App user token -- see
+core/auth/models.py's GithubConnection docstring for why: an OAuth App's
+"repo" scope is all-or-nothing across the whole account, with no way for
+the user to hand over just the one repo they actually want scanned. A
+GitHub App installation is scoped by GitHub itself to exactly the repos
+selected at install time, enforced at the API level, not by DBAS's own
+restraint.
 
-The OAuth callback itself works fine for local/offline dev despite using
-a localhost redirect_uri -- GitHub's server never needs to reach back to
-us. The redirect is the user's own browser following a normal HTTP
-redirect from github.com back to our own already-running localhost
-server; only the token-exchange step (a server-to-server POST DBAS makes
-TO GitHub) needs outbound internet access, same as every other module
-that calls out to a live target.
+Requires a GitHub App the operator registers themselves (GitHub App
+creation has no API for it, only the website UI, and it grants an app
+access to real repos -- not something to automate on someone's behalf).
+Register one at https://github.com/settings/apps/new:
+  Homepage URL:  http://localhost:8000
+  Setup URL:     http://localhost:8000/api/integrations/github/callback
+                 (check "Redirect on update" too)
+  Webhook:       uncheck "Active" -- DBAS doesn't need installation webhooks
+  Permissions:   Repository permissions -> Contents: Read-only,
+                 Metadata: Read-only (that's all a source-code scanner needs)
+  Where can this GitHub App be installed: Only on this account, unless
+    you specifically want other GitHub accounts/orgs to be able to
+    install it too.
+Then, on the App's page: note the App ID and the app's URL slug (from
+its settings page URL, e.g. github.com/settings/apps/SLUG-HERE), and
+generate + download a private key (.pem file). Configure via:
+  GITHUB_APP_ID                -- numeric App ID
+  GITHUB_APP_SLUG               -- the app's URL slug, used to build the
+                                    installation URL
+  GITHUB_APP_PRIVATE_KEY_PATH   -- path to the downloaded .pem file
+                                    (simplest -- GitHub hands you this
+                                    file directly)
+  GITHUB_APP_PRIVATE_KEY         -- alternative: the PEM content itself,
+                                    inline, if a file path isn't practical
+                                    for your deployment
+
+The install flow works fine for local/offline dev with a localhost Setup
+URL for the same reason the earlier OAuth flow did: GitHub redirects the
+user's own browser back to it, GitHub's servers never need to reach us.
+Only the server-to-server calls DBAS itself makes TO GitHub (minting an
+installation token, listing repos, downloading a tarball) need outbound
+internet access.
 """
 import os
 import secrets
 import tarfile
+import time
 import uuid
-from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import jwt
 import requests
 
-GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "")
-GITHUB_CLIENT_SECRET = os.getenv("GITHUB_CLIENT_SECRET", "")
-GITHUB_OAUTH_REDIRECT_URI = os.getenv(
-    "GITHUB_OAUTH_REDIRECT_URI", "http://localhost:8000/api/integrations/github/callback"
-)
-# "repo" is required to list/import PRIVATE repos; a public-only integration
-# could use the narrower "public_repo" instead, but DBAS's whole point is
-# testing real (often private, pre-production) code, so the broader scope
-# is the actually-useful default here.
-GITHUB_OAUTH_SCOPE = "repo read:user"
+GITHUB_APP_ID = os.getenv("GITHUB_APP_ID", "")
+GITHUB_APP_SLUG = os.getenv("GITHUB_APP_SLUG", "")
+_PRIVATE_KEY_PATH = os.getenv("GITHUB_APP_PRIVATE_KEY_PATH", "")
+_PRIVATE_KEY_INLINE = os.getenv("GITHUB_APP_PRIVATE_KEY", "")
 
 _REQUEST_TIMEOUT = 15
+_JWT_LIFETIME_SECONDS = 540  # GitHub caps this at 600s; stay comfortably under
 
 
 class GithubIntegrationError(Exception):
@@ -48,245 +67,132 @@ class GithubIntegrationError(Exception):
 
 
 def is_configured() -> bool:
-    return bool(GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)
+    return bool(GITHUB_APP_ID and GITHUB_APP_SLUG and (_PRIVATE_KEY_PATH or _PRIVATE_KEY_INLINE))
 
 
-# ── Token encryption at rest ─────────────────────────────────────────────
-# Mirrors the exact pattern core/authorization.py's _get_or_create_signing_key()
-# and core/auth/security.py's _get_or_create_jwt_secret() already use: an
-# env var for real deployments, falling back to a locally-generated key
-# persisted to config/ so it survives process restarts. Same stated
-# tradeoff as those two -- this is what stops the key from silently being
-# a different random value on every restart (which would make every
-# already-connected account's stored token permanently undecryptable), not
-# real key management (HSM/KMS/secret store).
-_ENCRYPTION_KEY_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", ".github_token_encryption_key"
-)
+def _load_private_key() -> str:
+    if _PRIVATE_KEY_INLINE:
+        return _PRIVATE_KEY_INLINE
+    if _PRIVATE_KEY_PATH:
+        if not os.path.exists(_PRIVATE_KEY_PATH):
+            raise GithubIntegrationError(f"GITHUB_APP_PRIVATE_KEY_PATH is set but '{_PRIVATE_KEY_PATH}' doesn't exist.")
+        with open(_PRIVATE_KEY_PATH, "r", encoding="utf-8") as f:
+            return f.read()
+    raise GithubIntegrationError(
+        "GitHub App integration is not configured — set GITHUB_APP_ID, GITHUB_APP_SLUG, and "
+        "GITHUB_APP_PRIVATE_KEY_PATH (see .env.example)."
+    )
 
 
-def _get_or_create_encryption_key() -> bytes:
-    from cryptography.fernet import Fernet
-
-    env_key = os.getenv("DBAS_GITHUB_TOKEN_KEY")
-    if env_key:
-        return env_key.encode("ascii")
-    if os.path.exists(_ENCRYPTION_KEY_PATH):
-        with open(_ENCRYPTION_KEY_PATH, "rb") as f:
-            key = f.read().strip()
-        if key:
-            return key
-    key = Fernet.generate_key()
-    os.makedirs(os.path.dirname(_ENCRYPTION_KEY_PATH), exist_ok=True)
-    with open(_ENCRYPTION_KEY_PATH, "wb") as f:
-        f.write(key)
-    try:
-        os.chmod(_ENCRYPTION_KEY_PATH, 0o600)
-    except OSError:
-        pass
-    return key
-
-
-def encrypt_token(access_token: str) -> str:
-    from cryptography.fernet import Fernet
-    f = Fernet(_get_or_create_encryption_key())
-    return f.encrypt(access_token.encode("utf-8")).decode("ascii")
-
-
-def decrypt_token(encrypted: str) -> str:
-    from cryptography.fernet import Fernet
-    f = Fernet(_get_or_create_encryption_key())
-    return f.decrypt(encrypted.encode("ascii")).decode("utf-8")
-
-
-# ── OAuth flow ────────────────────────────────────────────────────────────
+# ── Install flow ──────────────────────────────────────────────────────────
 
 def generate_state() -> str:
-    """CSRF nonce for the OAuth flow -- the caller stores this (e.g. a
+    """CSRF nonce for the install flow -- the caller stores this (a
     short-lived signed cookie) and verifies it matches what GitHub echoes
-    back on /callback before exchanging the code."""
+    back on the Setup URL redirect before trusting the installation_id."""
     return secrets.token_urlsafe(24)
 
 
-def build_authorize_url(state: str) -> str:
+def build_install_url(state: str) -> str:
     if not is_configured():
         raise GithubIntegrationError(
-            "GitHub integration is not configured — set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET."
+            "GitHub App integration is not configured — set GITHUB_APP_ID, GITHUB_APP_SLUG, and "
+            "GITHUB_APP_PRIVATE_KEY_PATH (see .env.example)."
         )
     from urllib.parse import urlencode
-    params = {
-        "client_id": GITHUB_CLIENT_ID,
-        "redirect_uri": GITHUB_OAUTH_REDIRECT_URI,
-        "scope": GITHUB_OAUTH_SCOPE,
-        "state": state,
+    return f"https://github.com/apps/{GITHUB_APP_SLUG}/installations/new?{urlencode({'state': state})}"
+
+
+# ── App-level authentication (JWT) ──────────────────────────────────────────
+
+def _generate_app_jwt() -> str:
+    """A JWT DBAS mints itself (signed with the App's own private key,
+    never sent to or issued by GitHub) that authenticates as the App
+    itself -- used only to mint installation access tokens below, never
+    for any other API call."""
+    now = int(time.time())
+    payload = {
+        "iat": now - 30,  # small clock-skew allowance, same reasoning GitHub's own docs give
+        "exp": now + _JWT_LIFETIME_SECONDS,
+        "iss": GITHUB_APP_ID,
     }
-    return f"https://github.com/login/oauth/authorize?{urlencode(params)}"
+    try:
+        return jwt.encode(payload, _load_private_key(), algorithm="RS256")
+    except (ValueError, jwt.InvalidKeyError) as e:
+        raise GithubIntegrationError(f"GITHUB_APP_PRIVATE_KEY(_PATH) doesn't look like a valid RSA private key: {e}")
 
 
-def _parse_token_response(data: dict) -> dict:
-    """
-    Common shape for both the initial code exchange and a refresh --
-    GitHub returns the same fields either way. expires_in/refresh_token
-    are only present at all when the OAuth App has "Expire user
-    authorization tokens" enabled; when it doesn't, GitHub returns just
-    access_token/scope/token_type and the connection's token never
-    expires. Both cases are valid and handled -- see ensure_valid_token().
-    """
-    if "error" in data:
-        raise GithubIntegrationError(
-            f"GitHub rejected the request: {data.get('error_description', data['error'])}"
-        )
-    access_token = data.get("access_token")
-    if not access_token:
-        raise GithubIntegrationError("GitHub's token response didn't include an access_token.")
-
-    now = datetime.now(timezone.utc)
-    expires_in = data.get("expires_in")
-    refresh_expires_in = data.get("refresh_token_expires_in")
-    return {
-        "access_token": access_token,
-        "scope": data.get("scope", ""),
-        "refresh_token": data.get("refresh_token"),
-        "expires_at": (now + timedelta(seconds=int(expires_in))) if expires_in else None,
-        "refresh_token_expires_at": (now + timedelta(seconds=int(refresh_expires_in))) if refresh_expires_in else None,
-    }
-
-
-def exchange_code_for_token(code: str) -> dict:
-    """Server-to-server exchange -- outbound only, works from any
-    environment with internet access regardless of whether DBAS itself is
-    reachable from the internet."""
+def get_installation_token(installation_id: str) -> str:
+    """Mints a short-lived (~1 hour) installation access token, scoped by
+    GitHub to exactly the repos this installation covers. Minted fresh on
+    every use rather than cached/stored -- unlike the OAuth flow this
+    replaced, there's no refresh-token bookkeeping needed at all: the
+    App's private key can mint a new one on demand at any time, with no
+    per-use user consent required."""
+    app_jwt = _generate_app_jwt()
     try:
         resp = requests.post(
-            "https://github.com/login/oauth/access_token",
-            headers={"Accept": "application/json"},
-            data={
-                "client_id": GITHUB_CLIENT_ID,
-                "client_secret": GITHUB_CLIENT_SECRET,
-                "code": code,
-                "redirect_uri": GITHUB_OAUTH_REDIRECT_URI,
-            },
+            f"https://api.github.com/app/installations/{installation_id}/access_tokens",
+            headers={"Authorization": f"Bearer {app_jwt}", "Accept": "application/vnd.github+json"},
             timeout=_REQUEST_TIMEOUT,
         )
+        if resp.status_code == 404:
+            raise GithubIntegrationError(
+                "This GitHub App installation no longer exists — it may have been uninstalled. "
+                "Reconnect in Settings."
+            )
         resp.raise_for_status()
-        data = resp.json()
+        return resp.json()["token"]
     except requests.RequestException as e:
-        raise GithubIntegrationError(f"Failed to reach GitHub for token exchange: {e}")
-    return _parse_token_response(data)
+        raise GithubIntegrationError(f"Failed to obtain a GitHub installation token: {e}")
 
 
-def refresh_access_token(refresh_token: str) -> dict:
-    """Exchanges a still-valid refresh_token for a new access_token (and,
-    since GitHub rotates refresh tokens on every use, typically a new
-    refresh_token too -- the caller must persist whatever comes back, not
-    just reuse the old refresh_token next time)."""
-    try:
-        resp = requests.post(
-            "https://github.com/login/oauth/access_token",
-            headers={"Accept": "application/json"},
-            data={
-                "client_id": GITHUB_CLIENT_ID,
-                "client_secret": GITHUB_CLIENT_SECRET,
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-            },
-            timeout=_REQUEST_TIMEOUT,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        raise GithubIntegrationError(f"Failed to reach GitHub to refresh the access token: {e}")
-    return _parse_token_response(data)
-
-
-def ensure_valid_token(
-    encrypted_access_token: str,
-    encrypted_refresh_token: Optional[str],
-    expires_at: Optional[datetime],
-) -> dict:
-    """
-    Returns {"access_token": <plaintext, ready to call the GitHub API
-    with>, "refreshed": bool, and -- only when refreshed is True -- the
-    new encrypted_access_token/encrypted_refresh_token/expires_at/
-    refresh_token_expires_at fields the caller must persist to the
-    GithubConnection row (this function has no DB access itself; it's
-    called from github_router.py and server.py, which do).
-
-    expires_at is None whenever the connection's token doesn't expire at
-    all (see GithubConnection's docstring) -- that's the common case for
-    an OAuth App without "Expire user authorization tokens" enabled, and
-    is simply "nothing to refresh," not an error condition.
-    """
-    access_token = decrypt_token(encrypted_access_token)
-    if expires_at is None:
-        return {"access_token": access_token, "refreshed": False}
-
-    # 2-minute buffer so a token that's valid right now doesn't expire
-    # mid-request against a slow GitHub API call.
-    if expires_at > datetime.now(timezone.utc) + timedelta(minutes=2):
-        return {"access_token": access_token, "refreshed": False}
-
-    if not encrypted_refresh_token:
-        raise GithubIntegrationError(
-            "This GitHub connection's access token has expired and no refresh token was stored — "
-            "reconnect the account in Settings."
-        )
-
-    refresh_token = decrypt_token(encrypted_refresh_token)
-    try:
-        refreshed = refresh_access_token(refresh_token)
-    except GithubIntegrationError:
-        raise GithubIntegrationError(
-            "This GitHub connection's refresh token was rejected (it may have expired or been revoked) — "
-            "reconnect the account in Settings."
-        )
-
-    return {
-        "access_token": refreshed["access_token"],
-        "refreshed": True,
-        "encrypted_access_token": encrypt_token(refreshed["access_token"]),
-        "encrypted_refresh_token": encrypt_token(refreshed["refresh_token"]) if refreshed.get("refresh_token") else encrypted_refresh_token,
-        "expires_at": refreshed["expires_at"],
-        "refresh_token_expires_at": refreshed["refresh_token_expires_at"],
-    }
-
-
-def get_authenticated_user(access_token: str) -> dict:
+def get_installation_details(installation_id: str) -> dict:
+    """Account login + repository_selection ("all" | "selected"), for
+    display and for storing alongside the installation_id after install."""
+    app_jwt = _generate_app_jwt()
     try:
         resp = requests.get(
-            "https://api.github.com/user",
-            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
+            f"https://api.github.com/app/installations/{installation_id}",
+            headers={"Authorization": f"Bearer {app_jwt}", "Accept": "application/vnd.github+json"},
             timeout=_REQUEST_TIMEOUT,
         )
         resp.raise_for_status()
-        return resp.json()
+        data = resp.json()
     except requests.RequestException as e:
-        raise GithubIntegrationError(f"Failed to fetch the connected GitHub account: {e}")
+        raise GithubIntegrationError(f"Failed to fetch installation details: {e}")
+    account = data.get("account") or {}
+    return {
+        "account_login": account.get("login", ""),
+        "repository_selection": data.get("repository_selection", ""),
+    }
 
 
-def list_repos(access_token: str, max_repos: int = 200) -> list:
-    """Every repo the token can see (owned + collaborator + org, matching
-    what a real dashboard picker should offer), newest-pushed first,
-    paginated up to max_repos."""
+# ── Installation-scoped API calls ────────────────────────────────────────
+
+def list_repos(installation_token: str, max_repos: int = 200) -> list:
+    """Every repo this installation was granted access to -- physically
+    cannot include anything outside that set, since GitHub itself
+    enforces the scoping on the installation token."""
     repos = []
     page = 1
-    headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"}
+    headers = {"Authorization": f"Bearer {installation_token}", "Accept": "application/vnd.github+json"}
     try:
         while len(repos) < max_repos:
             resp = requests.get(
-                "https://api.github.com/user/repos",
+                "https://api.github.com/installation/repositories",
                 headers=headers,
-                params={"per_page": 100, "page": page, "sort": "pushed", "affiliation": "owner,collaborator,organization_member"},
+                params={"per_page": 100, "page": page},
                 timeout=_REQUEST_TIMEOUT,
             )
             resp.raise_for_status()
-            batch = resp.json()
+            batch = resp.json().get("repositories", [])
             if not batch:
                 break
             repos.extend(batch)
             page += 1
     except requests.RequestException as e:
-        raise GithubIntegrationError(f"Failed to list GitHub repositories: {e}")
+        raise GithubIntegrationError(f"Failed to list installed GitHub repositories: {e}")
 
     return [
         {
@@ -300,24 +206,20 @@ def list_repos(access_token: str, max_repos: int = 200) -> list:
     ]
 
 
-def download_and_extract_repo(access_token: str, full_name: str, branch: str, extract_dir: str) -> None:
+def download_and_extract_repo(installation_token: str, full_name: str, branch: str, extract_dir: str) -> None:
     """
     Downloads {owner}/{repo}@{branch} as a tarball via GitHub's codeload
-    service (no `git` binary dependency, and codeload works for private
-    repos too when Authorization is supplied -- unlike a plain
-    unauthenticated `git clone`) and extracts it into extract_dir, which
-    the caller wires into the exact same SAST scan-target path the zip-
-    upload flow already uses.
+    service (no `git` binary dependency) and extracts it into extract_dir,
+    which the caller wires into the exact same SAST scan-target path the
+    zip-upload flow already uses.
 
     Path-traversal-safe extraction mirrors the same safety check
     server.py's zip-upload endpoint already applies -- a member whose
     resolved path would land outside extract_dir is rejected rather than
-    silently skipped, since a malicious tarball crafted to escape the
-    extraction directory is exactly the kind of thing that must hard-fail,
-    not degrade quietly.
+    silently skipped.
     """
     url = f"https://codeload.github.com/{full_name}/tar.gz/refs/heads/{branch}"
-    headers = {"Authorization": f"Bearer {access_token}"} if access_token else {}
+    headers = {"Authorization": f"Bearer {installation_token}"}
 
     tmp_tarball = os.path.join(extract_dir, f".import-{uuid.uuid4().hex}.tar.gz")
     try:
@@ -325,7 +227,7 @@ def download_and_extract_repo(access_token: str, full_name: str, branch: str, ex
             if resp.status_code == 404:
                 raise GithubIntegrationError(
                     f"Couldn't download {full_name}@{branch} — check the repository and branch name, "
-                    f"and that the connected account still has access to it."
+                    f"and that this installation still has access to it."
                 )
             resp.raise_for_status()
             with open(tmp_tarball, "wb") as f:
@@ -345,10 +247,7 @@ def download_and_extract_repo(access_token: str, full_name: str, branch: str, ex
 
         # GitHub's tarball wraps everything in a single "{repo}-{branch}/"
         # top-level directory -- flatten it so extract_dir directly IS the
-        # repo root, matching what the zip-upload path's extract_dir looks
-        # like (the SAST modules scan whatever directory they're pointed
-        # at; they don't know or care about GitHub's tarball layout
-        # convention).
+        # repo root, matching the zip-upload path's directory shape.
         entries = [e for e in os.listdir(extract_dir) if not e.startswith(".import-")]
         if len(entries) == 1:
             wrapper = os.path.join(extract_dir, entries[0])

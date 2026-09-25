@@ -219,7 +219,6 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
     from core.auth.dependencies import get_current_user
     from core.auth.models import GithubConnection
     from core.auth.db import SessionLocal
-    from core.auth.github_router import apply_token_refresh
     import core.github_integration as gh
 
     db = SessionLocal()
@@ -235,20 +234,23 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
 
         conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
         if not conn:
-            raise HTTPException(status_code=400, detail="No GitHub account connected — connect one in Settings first.")
-        try:
-            token_result = gh.ensure_valid_token(conn.encrypted_access_token, conn.encrypted_refresh_token, conn.token_expires_at)
-        except gh.GithubIntegrationError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        apply_token_refresh(db, conn, token_result)
-        access_token = token_result["access_token"]
+            raise HTTPException(status_code=400, detail="No GitHub installation connected — connect one in Settings first.")
+        installation_id = conn.installation_id
     finally:
         db.close()
+
+    try:
+        # Minted fresh -- an installation token is short-lived (~1 hour)
+        # and re-mintable on demand from the App's private key, so there's
+        # no stored-token refresh bookkeeping needed here at all.
+        installation_token = gh.get_installation_token(installation_id)
+    except gh.GithubIntegrationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     branch = req.branch
     if not branch:
         try:
-            repos = gh.list_repos(access_token, max_repos=500)
+            repos = gh.list_repos(installation_token, max_repos=500)
             match = next((r for r in repos if r["full_name"] == req.full_name), None)
             branch = match["default_branch"] if match else "main"
         except gh.GithubIntegrationError as e:
@@ -260,7 +262,7 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
     os.makedirs(extract_dir, exist_ok=True)
 
     try:
-        gh.download_and_extract_repo(access_token, req.full_name, branch, extract_dir)
+        gh.download_and_extract_repo(installation_token, req.full_name, branch, extract_dir)
     except gh.GithubIntegrationError as e:
         shutil.rmtree(dest_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(e))

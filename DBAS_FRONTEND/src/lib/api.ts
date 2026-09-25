@@ -191,7 +191,7 @@ export const api = {
   // ── GitHub integration ───────────────────────────────────────────────────
   getGithubStatus: () => apiFetch<GithubStatus>('/api/integrations/github/status'),
 
-  getGithubAuthorizeUrl: () => apiFetch<{ authorize_url: string }>('/api/integrations/github/authorize'),
+  getGithubInstallUrl: () => apiFetch<{ install_url: string }>('/api/integrations/github/install-url'),
 
   disconnectGithub: () => apiFetch<{ message: string }>('/api/integrations/github', { method: 'DELETE' }),
 

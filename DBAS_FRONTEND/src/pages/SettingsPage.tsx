@@ -35,9 +35,9 @@ function GithubCard() {
   }, [queryClient])
 
   const connect = useMutation({
-    mutationFn: api.getGithubAuthorizeUrl,
+    mutationFn: api.getGithubInstallUrl,
     onSuccess: (res) => {
-      window.location.href = res.authorize_url
+      window.location.href = res.install_url
     },
   })
 
@@ -48,7 +48,11 @@ function GithubCard() {
 
   return (
     <Card>
-      <CardHeader title="GitHub" subtitle="Connect an account to import repos directly in Code Review" action={<Github className="size-4 text-text-muted" />} />
+      <CardHeader
+        title="GitHub"
+        subtitle="Install on specific repos to import them directly in Code Review"
+        action={<Github className="size-4 text-text-muted" />}
+      />
       <CardBody className="space-y-3">
         {callbackNotice && (
           <div
@@ -67,9 +71,9 @@ function GithubCard() {
           </div>
         ) : !status?.configured ? (
           <p className="text-xs text-text-muted">
-            GitHub integration isn't configured on this server yet — an admin needs to register a GitHub OAuth
-            App and set <span className="font-mono">GITHUB_CLIENT_ID</span>/<span className="font-mono">GITHUB_CLIENT_SECRET</span> (see{' '}
-            <span className="font-mono">.env.example</span>).
+            GitHub integration isn't configured on this server yet — an admin needs to register a GitHub App
+            and set <span className="font-mono">GITHUB_APP_ID</span>/<span className="font-mono">GITHUB_APP_SLUG</span>/
+            <span className="font-mono">GITHUB_APP_PRIVATE_KEY_PATH</span> (see <span className="font-mono">.env.example</span>).
           </p>
         ) : status.connected && status.connection ? (
           <>
@@ -77,20 +81,38 @@ function GithubCard() {
               <div className="flex items-center gap-2">
                 <Github className="size-4 text-text-muted" />
                 <div>
-                  <p className="text-sm font-medium text-text">{status.connection.github_username}</p>
-                  <p className="text-xs text-text-muted">Connected {formatTimestamp(status.connection.connected_at)}</p>
+                  <p className="text-sm font-medium text-text">{status.connection.account_login}</p>
+                  <p className="text-xs text-text-muted">
+                    {status.connection.repository_selection === 'all' ? 'All repositories' : 'Selected repositories'} ·
+                    Connected {formatTimestamp(status.connection.connected_at)}
+                  </p>
                 </div>
               </div>
               <Badge tone="success">Connected</Badge>
             </div>
-            <Button size="sm" variant="secondary" loading={disconnect.isPending} onClick={() => disconnect.mutate()}>
-              Disconnect
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="secondary" loading={connect.isPending} onClick={() => connect.mutate()}>
+                Change repository access
+              </Button>
+              <Button size="sm" variant="secondary" loading={disconnect.isPending} onClick={() => disconnect.mutate()}>
+                Disconnect
+              </Button>
+            </div>
+            <p className="text-xs text-text-muted">
+              Disconnecting removes DBAS's record of this connection but doesn't revoke access — uninstall the
+              app from your GitHub account's Installed GitHub Apps settings to fully revoke it.
+            </p>
           </>
         ) : (
-          <Button size="sm" icon={<Github className="size-4" />} loading={connect.isPending} onClick={() => connect.mutate()}>
-            Connect GitHub
-          </Button>
+          <>
+            <Button size="sm" icon={<Github className="size-4" />} loading={connect.isPending} onClick={() => connect.mutate()}>
+              Connect GitHub
+            </Button>
+            <p className="text-xs text-text-muted">
+              You'll pick exactly which repositories to share on GitHub's own installation screen — DBAS never
+              gets broad account access.
+            </p>
+          </>
         )}
         {connect.isError && (
           <p className="text-xs text-critical">
