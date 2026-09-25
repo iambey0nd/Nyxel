@@ -26,7 +26,60 @@ class SessionAuditorModule(BaseModule):
         self.concurrent_session_count = self.config.get("concurrent_session_count", 3)
         self.session_timeout_wait_s = self.config.get("session_timeout_wait_s", 0)
         self.req_timeout = 5
-        
+        # Dedupe across the multiple requests test_fixation() makes (initial
+        # GET, then POST) so the same cookie missing the same flag isn't
+        # logged as more than one PoC event per scan.
+        self._flagged_cookie_issues = set()
+
+    def _check_cookie_flags(self, resp):
+        """
+        Inspects every Set-Cookie header on `resp` for missing Secure/
+        HttpOnly/SameSite attributes. Uses resp.raw.headers.getlist(...)
+        rather than resp.headers/resp.cookies -- resp.headers merges
+        multiple Set-Cookie values into one comma-joined string (losing
+        which attributes belong to which cookie), and resp.cookies (a
+        RequestsCookieJar) drops the flag information entirely, keeping
+        only name/value. Only resp.raw.headers.getlist preserves each
+        Set-Cookie header's own full attribute list.
+        """
+        try:
+            raw_cookies = resp.raw.headers.getlist("Set-Cookie")
+        except AttributeError:
+            return
+        is_https = resp.url.lower().startswith("https://")
+
+        for raw in raw_cookies:
+            name = raw.split("=", 1)[0].strip()
+            if not name:
+                continue
+            lower = raw.lower()
+            # (label, vuln_name, severity) -- severity is passed explicitly
+            # because log_poc_event's severity is independent of
+            # cvss_scorer's per-vuln_name severity; keep these in sync with
+            # the CVSS_DATABASE entries in core/cvss_scorer.py.
+            missing = []
+            if "httponly" not in lower:
+                missing.append(("HttpOnly", "Cookie_Missing_HttpOnly", "Medium"))
+            if is_https and "secure" not in lower:
+                # Secure is meaningless to flag on a plain-HTTP-only site --
+                # there's no encrypted connection for it to protect yet, and
+                # Missing_Security_Header already covers the lack of HTTPS.
+                missing.append(("Secure", "Cookie_Missing_Secure", "Medium"))
+            if "samesite" not in lower:
+                missing.append(("SameSite", "Cookie_Missing_SameSite", "Low"))
+
+            for flag_label, vuln_name, severity in missing:
+                dedup_key = (name, vuln_name)
+                if dedup_key in self._flagged_cookie_issues:
+                    continue
+                self._flagged_cookie_issues.add(dedup_key)
+                req_data = {"url": resp.url, "method": "GET", "headers": {"Set-Cookie (observed)": raw}}
+                self.log_poc_event(
+                    vuln_name, req_data,
+                    f"Cookie '{name}' set without the {flag_label} attribute — {raw}",
+                    severity=severity,
+                )
+
     def authenticate(self, session=None):
         s = session or requests.Session()
         u_f = self.config.get('username_field', 'username')
@@ -41,11 +94,13 @@ class SessionAuditorModule(BaseModule):
     def test_fixation(self):
         s = requests.Session()
         try:
-            s.get(self.target, timeout=self.req_timeout)
+            initial_resp = s.get(self.target, timeout=self.req_timeout)
+            self._check_cookie_flags(initial_resp)
             init_cookies = s.cookies.get_dict()
             u_f = self.config.get('username_field', 'username')
             p_f = self.config.get('password_field', 'password')
-            s.post(self.target, data={u_f: self.username, p_f: self.password}, timeout=self.req_timeout, allow_redirects=False)
+            login_resp = s.post(self.target, data={u_f: self.username, p_f: self.password}, timeout=self.req_timeout, allow_redirects=False)
+            self._check_cookie_flags(login_resp)
             post_cookies = s.cookies.get_dict()
             
             same_cookies = True

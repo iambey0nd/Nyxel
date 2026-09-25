@@ -423,6 +423,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
             from modules.sqli_scanner import SQLiScannerModule
             from modules.xss_scanner import XSSScannerModule
             from modules.idor_tester import IDORTesterModule
+            from modules.privilege_escalation_tester import PrivilegeEscalationTesterModule
             from modules.open_redirect_checker import OpenRedirectCheckerModule
             from modules.cors_checker import CORSCheckerModule
             from modules.ssrf_tester import SSRFTesterModule
@@ -453,6 +454,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 "SQL Injection Scanner": SQLiScannerModule,
                 "XSS Scanner": XSSScannerModule,
                 "IDOR Tester": IDORTesterModule,
+                "Privilege Escalation Tester": PrivilegeEscalationTesterModule,
                 "Open Redirect Checker": OpenRedirectCheckerModule,
                 "CORS Misconfiguration Checker": CORSCheckerModule,
                 "SSRF Tester": SSRFTesterModule,
@@ -907,12 +909,14 @@ def get_scan_status(scan_id: Optional[str] = None):
                     check_name = "Dictionary Attack"
                 elif display_name == "Rainbow Tester":
                     check_name = "Rainbow Tester"
-                elif display_name == "SQ Li Scanner":
+                elif display_name == "SQLi Scanner":
                     check_name = "SQLi Scanner"
                 elif display_name == "XSS Scanner":
                     check_name = "XSS Scanner"
                 elif display_name == "IDOR Tester":
                     check_name = "IDOR Tester"
+                elif display_name == "Privilege Escalation Tester":
+                    check_name = "Privilege Escalation Tester"
                 elif display_name == "Open Redirect Checker":
                     check_name = "Open Redirect Checker"
                 elif display_name == "Codebase Scanner":

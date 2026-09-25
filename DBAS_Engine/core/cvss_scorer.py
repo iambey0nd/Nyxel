@@ -52,6 +52,27 @@ CVSS_DATABASE = {
         "cwe": "CWE-384",
         "description": "Session ID not regenerated after authentication"
     },
+    "Cookie_Missing_HttpOnly": {
+        "score": 5.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-1004",
+        "description": "Session cookie set without the HttpOnly flag — readable by client-side JavaScript"
+    },
+    "Cookie_Missing_Secure": {
+        "score": 5.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:A/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-614",
+        "description": "Cookie set without the Secure flag on an HTTPS site — can be sent in the clear if a page ever loads over HTTP"
+    },
+    "Cookie_Missing_SameSite": {
+        "score": 3.1,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N",
+        "cwe": "CWE-352",
+        "description": "Cookie set without an explicit SameSite attribute — relies on the browser's default rather than the application stating its own policy"
+    },
     "Concurrent_Session_Abuse": {
         "score": 5.4,
         "severity": "Medium",
@@ -170,6 +191,20 @@ CVSS_DATABASE = {
         "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
         "cwe": "CWE-639",
         "description": "Insecure Direct Object Reference — unauthorized resource access"
+    },
+    "Unauthenticated_Privileged_Access": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-306",
+        "description": "Admin/management functionality reachable with no authentication at all"
+    },
+    "Possible_Broken_Function_Level_Auth": {
+        "score": 6.5,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-285",
+        "description": "Admin/management functionality reachable using a non-admin session — needs manual confirmation of the account's actual role"
     },
 
     # Open Redirect

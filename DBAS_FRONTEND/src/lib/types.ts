@@ -286,6 +286,11 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
           'Probes for Insecure Direct Object References — reaching another user’s records by manipulating IDs in requests. Strongest when a second account’s session is supplied, so it can prove cross-user access.',
       },
       {
+        name: 'Privilege Escalation Tester',
+        description:
+          'Checks for vertical privilege escalation — whether admin/management functionality is reachable without proper authorization. Flags anything reachable with no login at all as a confirmed finding, and anything reachable with the scan’s own session as worth manually confirming isn’t already an admin account.',
+      },
+      {
         name: 'LFI Tester',
         description:
           'Local File Inclusion and path traversal — attempts to read server-side files (e.g. /etc/passwd, config files) through parameters that build file paths from user input.',

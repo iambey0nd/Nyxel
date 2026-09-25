@@ -92,6 +92,47 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Cookie_Missing_HttpOnly": {
+        "title": "Set the HttpOnly Flag on Session Cookies",
+        "business_impact": "Without HttpOnly, any JavaScript that runs on the page — including an attacker's, via even a minor XSS elsewhere on the site — can read the session cookie directly via document.cookie and exfiltrate it, turning an otherwise-contained XSS finding into a full session-hijack.",
+        "steps": [
+            "Set the HttpOnly attribute on every session/authentication cookie",
+            "Confirm no legitimate client-side code actually depends on reading that cookie's value (if it does, move that value into a separate, non-HttpOnly cookie or an API response instead)",
+        ],
+        "references": [
+            "OWASP Secure Cookie Attribute",
+            "CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag",
+        ]
+    },
+
+    "Cookie_Missing_Secure": {
+        "title": "Set the Secure Flag on Cookies",
+        "business_impact": "Without Secure, a browser will still attach the cookie to a plain-HTTP request — a forced or accidental HTTP page load (a stray link, an old bookmark, a captive-portal redirect) sends the session cookie in the clear, where anyone on the same network (open WiFi, a compromised router) can capture and reuse it.",
+        "steps": [
+            "Set the Secure attribute on every cookie, especially session/authentication cookies",
+            "Redirect all HTTP traffic to HTTPS site-wide so no page ever legitimately loads over a plain connection",
+            "Add a Strict-Transport-Security header to prevent a downgrade back to HTTP entirely",
+        ],
+        "references": [
+            "OWASP Secure Cookie Attribute",
+            "CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute",
+        ]
+    },
+
+    "Cookie_Missing_SameSite": {
+        "title": "Set an Explicit SameSite Attribute on Cookies",
+        "business_impact": "Modern browsers default an unset cookie to SameSite=Lax, which blocks most but not all cross-site request forgery — a cookie the application never explicitly opted in to a stricter policy for is relying on that browser default holding, on every browser a user might have, rather than the application stating its own security requirement.",
+        "steps": [
+            "Set SameSite=Strict on session/authentication cookies where the application doesn't need to receive them on a cross-site navigation",
+            "Use SameSite=Lax only where the app genuinely needs the cookie present on top-level cross-site GET navigations (e.g. an SSO redirect)",
+            "Pair with standard CSRF tokens on state-changing requests rather than relying on SameSite alone",
+        ],
+        "references": [
+            "OWASP SameSite Cookie Attribute",
+            "CWE-352: Cross-Site Request Forgery",
+        ]
+    },
+
     "Concurrent_Session_Abuse": {
         "title": "Enforce a Concurrent-Session Limit Per Account",
         "business_impact": "Without a cap on simultaneous sessions, a single compromised credential can be used by an attacker and the legitimate user at the same time with no forced conflict or alert, extending an attacker's undetected access window indefinitely.",
@@ -334,6 +375,35 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Unauthenticated_Privileged_Access": {
+        "title": "Require Authentication AND Authorization on Admin/Management Endpoints",
+        "business_impact": "Anyone who finds the URL — indexed by a search engine, guessed, or shared accidentally — has full administrative control with no login at all. This is typically the most severe class of finding an assessment can surface, since it requires no attacker skill or stolen credentials whatsoever.",
+        "steps": [
+            "Add an authentication check to this endpoint/page that runs before any admin logic executes, not just in the UI that links to it",
+            "Add an authorization check confirming the authenticated user's role is actually permitted to use this function — authentication alone (any logged-in user) is not the same as authorization (this specific user)",
+            "Apply the check at the server/route/middleware level, not only by hiding the link in the UI — an unlinked URL is still a reachable URL",
+            "Audit every other admin/management route for the same gap; a missing check like this is rarely isolated to just one endpoint",
+        ],
+        "references": [
+            "CWE-306: Missing Authentication for Critical Function",
+            "OWASP Top 10 — Broken Access Control",
+        ]
+    },
+
+    "Possible_Broken_Function_Level_Auth": {
+        "title": "Enforce Role Checks on Admin/Management Functions",
+        "business_impact": "If the account used for this scan is a regular (non-admin) user, this means any ordinary user account can reach administrative functionality — full account-level privilege escalation for every user, not just a single compromised account.",
+        "steps": [
+            "First confirm whether the session/account this scan used actually has admin privileges — if it does, this is expected behavior and not a finding",
+            "If the account is NOT meant to have admin access, add a server-side role/permission check on this endpoint that runs before the privileged logic executes",
+            "Never infer authorization from the UI alone (hiding an admin nav link from regular users) — enforce it on the backend route itself",
+            "Apply the same check consistently across every admin/management endpoint, not just the one this scan happened to find",
+        ],
+        "references": [
+            "CWE-285: Improper Authorization",
+            "OWASP Top 10 — Broken Access Control",
+        ]
+    },
 
     "Open_Redirect": {
         "title": "Validate Redirect Destinations",
