@@ -54,7 +54,7 @@ _MODULE_TAGS: Dict[str, List[str]] = {
     ],
     # Requires parameterised API endpoints or numeric IDs in URLs
     "needs_api_endpoints": [
-        "APIAbuseTester", "IDORTester",
+        "APIAbuseTester", "IDORTester", "APIDataExposureTester",
     ],
     # Requires external links or redirect parameters in the page
     "needs_redirect_params": [

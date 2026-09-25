@@ -325,6 +325,11 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
         description:
           'Tests upload endpoints for missing file-type and content restrictions that would allow a malicious file (e.g. a web shell) to be uploaded and served.',
       },
+      {
+        name: 'API Data Exposure Tester',
+        description:
+          'Checks JSON API responses for sensitive fields the client doesn’t need (excessive data exposure), and probes create/update endpoints with an unexpected privileged field (e.g. is_admin, role) to see if the backend accepts and reflects it back (mass assignment).',
+      },
     ],
   },
   {

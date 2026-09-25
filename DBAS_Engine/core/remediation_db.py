@@ -231,6 +231,34 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Excessive_Data_Exposure": {
+        "title": "Return Explicit Response Schemas, Not Raw Internal Objects",
+        "business_impact": "A response that includes fields like password hashes, internal notes, or other users' data because the backend serialized the whole internal object leaks that data to every caller of the endpoint — including ones that were never meant to see it, and regardless of whether the client UI happens to display it.",
+        "steps": [
+            "Define an explicit response schema/DTO per endpoint that lists only the fields the client actually needs, rather than returning the ORM/database object directly",
+            "Never include password hashes, security-question answers, or internal-only fields in any API response, even ones marked private in the client UI",
+            "Audit other endpoints returning the same underlying object type for the same over-serialization",
+        ],
+        "references": [
+            "OWASP API Security Top 10 — API3: Broken Object Property Level Authorization (Excessive Data Exposure)",
+            "CWE-213: Exposure of Sensitive Information Due to Incompatible Policies",
+        ]
+    },
+
+    "Mass_Assignment": {
+        "title": "Use an Explicit Allow-List for Client-Writable Fields",
+        "business_impact": "If a client can set fields like role, is_admin, or balance simply by including them in a request, any user can grant themselves elevated privileges or alter values that should only ever change through a controlled server-side process — a direct account-level or financial integrity compromise, not just a data-exposure issue.",
+        "steps": [
+            "Bind incoming request fields to the underlying object through an explicit allow-list of client-writable fields, never by binding the whole request body directly",
+            "Move privileged fields (role, is_admin, balance, verified status, ownership/ID fields) to separate, admin-only or server-controlled code paths that a normal update request can never reach",
+            "Re-verify server-side that this finding was actually persisted (re-fetch the resource after the request) rather than just echoed back — confirm before treating as a critical account-takeover path",
+        ],
+        "references": [
+            "OWASP API Security Top 10 — API6: Mass Assignment",
+            "CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+        ]
+    },
+
     "Playwright_Headless_Bypass": {
         "title": "Strengthen Bot Detection Beyond User-Agent Checks",
         "business_impact": "Bot defenses that only check simple browser signals can be defeated by automation tooling, allowing large-scale scraping, fake account creation, or credential-stuffing campaigns to run undetected as if they were real users.",

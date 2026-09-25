@@ -424,6 +424,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
             from modules.xss_scanner import XSSScannerModule
             from modules.idor_tester import IDORTesterModule
             from modules.privilege_escalation_tester import PrivilegeEscalationTesterModule
+            from modules.api_data_exposure_tester import APIDataExposureTesterModule
             from modules.open_redirect_checker import OpenRedirectCheckerModule
             from modules.cors_checker import CORSCheckerModule
             from modules.ssrf_tester import SSRFTesterModule
@@ -455,6 +456,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 "XSS Scanner": XSSScannerModule,
                 "IDOR Tester": IDORTesterModule,
                 "Privilege Escalation Tester": PrivilegeEscalationTesterModule,
+                "API Data Exposure Tester": APIDataExposureTesterModule,
                 "Open Redirect Checker": OpenRedirectCheckerModule,
                 "CORS Misconfiguration Checker": CORSCheckerModule,
                 "SSRF Tester": SSRFTesterModule,
@@ -917,6 +919,8 @@ def get_scan_status(scan_id: Optional[str] = None):
                     check_name = "IDOR Tester"
                 elif display_name == "Privilege Escalation Tester":
                     check_name = "Privilege Escalation Tester"
+                elif display_name == "API Data Exposure Tester":
+                    check_name = "API Data Exposure Tester"
                 elif display_name == "Open Redirect Checker":
                     check_name = "Open Redirect Checker"
                 elif display_name == "Codebase Scanner":

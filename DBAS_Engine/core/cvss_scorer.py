@@ -119,6 +119,20 @@ CVSS_DATABASE = {
         "cwe": "CWE-770",
         "description": "No rate limiting enforced on API endpoint"
     },
+    "Excessive_Data_Exposure": {
+        "score": 5.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        "cwe": "CWE-213",
+        "description": "API response includes sensitive fields beyond what the client needs"
+    },
+    "Mass_Assignment": {
+        "score": 7.3,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+        "cwe": "CWE-915",
+        "description": "Endpoint accepts and processes an unexpected privileged field from client input"
+    },
 
     # Bot Detection
     "Playwright_Headless_Bypass": {

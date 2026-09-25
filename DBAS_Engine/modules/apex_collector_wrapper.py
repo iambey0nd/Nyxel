@@ -274,6 +274,21 @@ class ApexCollectorModule(BaseModule):
                             "api_endpoints", "redirect_links", "login_forms_count")},
         }
 
+        # raw_api_eps (JS-bundle-discovered API endpoint URLs, e.g. fetch()
+        # calls found in loaded JS) was previously only ever used for its
+        # COUNT (api_endpoints_count above) -- the actual URLs were
+        # discarded, so SQLi/XSS/IDOR/API-security testing never saw them
+        # even though recon had already found them. Many of these are
+        # pure-JSON API endpoints with no crawlable <form>/<a> on any page
+        # (an SPA's fetch() call to it, not a link), so without this merge
+        # they were untestable no matter how thorough the crawl was.
+        crawled_pages = results if isinstance(results, list) else []
+        if raw_api_eps:
+            existing_urls = {p.get("url") for p in crawled_pages if isinstance(p, dict)}
+            for api_url in raw_api_eps:
+                if api_url not in existing_urls:
+                    crawled_pages.append({"url": api_url, "loot": {}, "source": "js_api_discovery"})
+
         self.results = {
             # The actual list of crawled page dicts — the orchestrator wires
             # this straight into config["crawled_pages_list"], which SQLi
@@ -282,7 +297,7 @@ class ApexCollectorModule(BaseModule):
             # itself, so every one of those modules silently fell back to
             # testing only the bare target URL, no matter how much the
             # crawler actually discovered.
-            "crawled_pages":   results if isinstance(results, list) else [],
+            "crawled_pages":   crawled_pages,
             "dns_intel":       dns,
             "report_summary":  computed_report_summary,
             "bas_summary":     bas,
