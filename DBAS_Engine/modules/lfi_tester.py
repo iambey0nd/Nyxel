@@ -258,6 +258,21 @@ class LFITesterModule(BaseModule):
         for form in forms:
             action, method, base_data = form["action"], form["method"], form["base_data"]
             lfi_fields = [f for f in form["testable_fields"] if f.lower() in LFI_PARAM_NAMES]
+
+            # Baseline: the form's normal (un-injected) response, so a
+            # signature that already appears in ordinary page content (e.g.
+            # docs text showing "PATH=/usr/bin:/bin" as an example) isn't
+            # misread as file disclosure -- same guard _test_param already
+            # applies to URL-parameter LFI, just missing here for forms.
+            try:
+                if method == "POST":
+                    baseline_resp = self.session.post(action, data=base_data, timeout=self.req_timeout, verify=False)
+                else:
+                    baseline_resp = self.session.get(action, params=base_data, timeout=self.req_timeout, verify=False)
+                baseline_text = baseline_resp.text
+            except requests.RequestException:
+                baseline_text = ""
+
             for field in lfi_fields:
                 for _, rel_path, patterns in FILE_TARGETS[:2]:  # etc/passwd + proc/self/environ cover most cases
                     for payload in _build_traversal_payloads(rel_path)[:6]:  # keep form testing bounded
@@ -270,7 +285,8 @@ class LFITesterModule(BaseModule):
                                 resp = self.session.get(action, params=form_data, timeout=self.req_timeout, verify=False)
                         except requests.RequestException:
                             continue
-                        hits = [p for p in patterns if re.search(p, resp.text, re.IGNORECASE)]
+                        hits = [p for p in patterns if re.search(p, resp.text, re.IGNORECASE)
+                                and not re.search(p, baseline_text, re.IGNORECASE)]
                         if hits:
                             finding = {
                                 "type": "file_disclosure", "field": field,

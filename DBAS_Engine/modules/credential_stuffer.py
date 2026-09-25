@@ -887,9 +887,16 @@ class CredentialStuffer:
             for x in ["success", "dashboard", "logout", "welcome",
                       "my account", "profile", "authenticated"]
         )
+        # NOTE: deliberately no longer treats a bare 3xx status as
+        # unconditional success (that was this exact module's original bug —
+        # see TestCredentialStufferRedirectBounce). curl_cffi's session
+        # follows redirects by default (allow_redirects=True), so `status`
+        # here is normally already the FINAL page's status; a raw 3xx would
+        # mean redirects genuinely weren't followed for some reason, and
+        # trusting it unconditionally would misclassify a failure-bounce
+        # (e.g. back to /login?error=1) as success again.
         is_success = (
             moved_off_login_url
-            or (status in [301, 302, 303])
             or (keyword_success and not is_failure)
         )
 
