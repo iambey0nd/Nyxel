@@ -1899,7 +1899,27 @@ def get_dashboard():
 frontend_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "DBAS_FRONTEND", "dist"))
 if os.path.exists(frontend_dist):
     from fastapi.staticfiles import StaticFiles
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
     app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="static")
+
+    # StaticFiles(html=True) only serves index.html for the literal root "/"
+    # -- it has no concept of client-side routes. React Router paths like
+    # "/scan/new/web" or "/findings" only ever "work" when reached by
+    # clicking a link inside the already-loaded app (client-side navigation
+    # never touches the server); a direct hit -- typing the URL, refreshing,
+    # opening a bookmark -- 404s instead of loading the app shell for
+    # React Router to take over. This turns any 404 that isn't for an API
+    # route into the SPA's index.html instead, which is the standard fix.
+    @app.exception_handler(StarletteHTTPException)
+    async def spa_fallback(request: Request, exc: StarletteHTTPException):
+        if exc.status_code == 404 and not request.url.path.startswith("/api/"):
+            index_path = os.path.join(frontend_dist, "index.html")
+            if os.path.exists(index_path):
+                from fastapi.responses import FileResponse
+                return FileResponse(index_path)
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
 
 if __name__ == "__main__":
