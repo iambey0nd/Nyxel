@@ -388,3 +388,24 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
     ],
   },
 ]
+
+export interface GithubConnectionInfo {
+  id: string
+  github_username: string
+  scopes: string | null
+  connected_at: string
+}
+
+export interface GithubStatus {
+  configured: boolean
+  connected: boolean
+  connection: GithubConnectionInfo | null
+}
+
+export interface GithubRepo {
+  full_name: string
+  private: boolean
+  default_branch: string
+  updated_at: string | null
+  description: string
+}

@@ -32,6 +32,7 @@ from core.auth.security import decode_access_token
 from core.auth.dependencies import SESSION_COOKIE_NAME
 from core.auth import router as auth_router
 from core.auth import domains_router
+from core.auth import github_router
 app = FastAPI(title="DBAS Scan Backend")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -60,6 +61,7 @@ app.add_middleware(
 
 app.include_router(auth_router.router)
 app.include_router(domains_router.router)
+app.include_router(github_router.router)
 
 
 @app.on_event("startup")
@@ -198,6 +200,69 @@ async def upload_codebase(request: Request, file: UploadFile = File(...)):
 
     scanned_targets.add(abs_extract_dir)
     return {"path": extract_dir, "filename": file.filename}
+
+
+class ImportGithubRepoRequest(BaseModel):
+    full_name: str  # "owner/repo"
+    branch: str = ""  # empty -> use the repo's default branch
+
+
+@app.post("/api/scan/import-github-repo", dependencies=[Depends(verify_api_key)])
+@limiter.limit("10/minute")
+async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
+    """Downloads a connected GitHub repo and extracts it into the exact
+    same server-side directory shape /api/scan/upload-codebase produces,
+    so the rest of the Code Review flow (CodebaseScannerModule,
+    SCAScannerModule, re-scan-from-history) is identical either way --
+    those modules only know how to scan a directory already on disk, they
+    don't care whether it arrived via zip upload or a GitHub import."""
+    from core.auth.dependencies import get_current_user
+    from core.auth.models import GithubConnection
+    from core.auth.db import SessionLocal
+    import core.github_integration as gh
+
+    db = SessionLocal()
+    try:
+        dbas_session = request.cookies.get(SESSION_COOKIE_NAME)
+        payload = decode_access_token(dbas_session) if dbas_session else None
+        if not payload:
+            raise HTTPException(status_code=401, detail="Not authenticated.")
+        from core.auth.models import User
+        user = db.query(User).filter(User.id == payload["sub"]).first()
+        if not user or not user.is_active:
+            raise HTTPException(status_code=401, detail="Account not found or deactivated.")
+
+        conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
+        if not conn:
+            raise HTTPException(status_code=400, detail="No GitHub account connected — connect one in Settings first.")
+        access_token = gh.decrypt_token(conn.encrypted_access_token)
+    finally:
+        db.close()
+
+    branch = req.branch
+    if not branch:
+        try:
+            repos = gh.list_repos(access_token, max_repos=500)
+            match = next((r for r in repos if r["full_name"] == req.full_name), None)
+            branch = match["default_branch"] if match else "main"
+        except gh.GithubIntegrationError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+
+    upload_id = str(uuid.uuid4())
+    dest_dir = os.path.join(UPLOADS_DIR, upload_id)
+    extract_dir = os.path.join(dest_dir, "codebase")
+    os.makedirs(extract_dir, exist_ok=True)
+
+    try:
+        gh.download_and_extract_repo(access_token, req.full_name, branch, extract_dir)
+    except gh.GithubIntegrationError as e:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(e))
+
+    abs_extract_dir = os.path.abspath(extract_dir)
+    scanned_targets.add(abs_extract_dir)
+    display_name = f"{req.full_name}@{branch}"
+    return {"path": extract_dir, "filename": display_name}
 
 
 # Active scan state

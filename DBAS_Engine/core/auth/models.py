@@ -126,3 +126,34 @@ class Domain(Base):
             "verified_at": self.verified_at.isoformat() if self.verified_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class GithubConnection(Base):
+    """
+    One connected GitHub account per DBAS user, so Code Review can import a
+    repo directly instead of requiring a manual zip upload. The OAuth
+    access token is the only real secret DBAS stores in this database --
+    see core/github_integration.py's encrypt_token()/decrypt_token() for
+    how it's protected at rest (Fernet, with a locally-generated key
+    mirroring the pattern core/authorization.py and core/auth/security.py
+    already use for their own signing keys).
+    """
+    __tablename__ = "github_connections"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    user_id = Column(String, ForeignKey("users.id"), unique=True, nullable=False)
+    user = relationship("User")
+    github_username = Column(String, nullable=False)
+    encrypted_access_token = Column(String, nullable=False)
+    scopes = Column(String, nullable=True)
+    connected_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    def to_public_dict(self) -> dict:
+        # Deliberately never includes the token, encrypted or not -- this
+        # is what any API response touching a GithubConnection returns.
+        return {
+            "id": self.id,
+            "github_username": self.github_username,
+            "scopes": self.scopes,
+            "connected_at": self.connected_at.isoformat() if self.connected_at else None,
+        }

@@ -1,13 +1,111 @@
-import { useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import { KeyRound, User } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, Check, Github, KeyRound, User } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Badge } from '../components/ui/Badge'
+import { Spinner } from '../components/ui/Misc'
 import { api, ApiError } from '../lib/api'
 import { useAuth, useInvalidateAuth } from '../lib/auth'
+import { formatTimestamp } from '../lib/utils'
+
+function GithubCard() {
+  const queryClient = useQueryClient()
+  const [callbackNotice, setCallbackNotice] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const { data: status, isLoading } = useQuery({ queryKey: ['github-status'], queryFn: api.getGithubStatus })
+
+  // Land here as a real browser redirect from /api/integrations/github/callback
+  // (github=connected, or github=error&reason=...) -- read it once, show a
+  // notice, then strip the query params so a refresh doesn't re-show it.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const github = params.get('github')
+    if (!github) return
+    if (github === 'connected') {
+      setCallbackNotice({ ok: true, text: 'GitHub account connected.' })
+      queryClient.invalidateQueries({ queryKey: ['github-status'] })
+    } else if (github === 'error') {
+      const reason = params.get('reason') || 'unknown_error'
+      setCallbackNotice({ ok: false, text: `Couldn't connect GitHub (${reason}). Try again.` })
+    }
+    window.history.replaceState({}, '', window.location.pathname)
+  }, [queryClient])
+
+  const connect = useMutation({
+    mutationFn: api.getGithubAuthorizeUrl,
+    onSuccess: (res) => {
+      window.location.href = res.authorize_url
+    },
+  })
+
+  const disconnect = useMutation({
+    mutationFn: api.disconnectGithub,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['github-status'] }),
+  })
+
+  return (
+    <Card>
+      <CardHeader title="GitHub" subtitle="Connect an account to import repos directly in Code Review" action={<Github className="size-4 text-text-muted" />} />
+      <CardBody className="space-y-3">
+        {callbackNotice && (
+          <div
+            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+              callbackNotice.ok ? 'border-success/30 bg-success-soft text-success' : 'border-critical/30 bg-critical-soft text-critical'
+            }`}
+          >
+            {callbackNotice.ok ? <Check className="size-3.5 shrink-0" /> : <AlertTriangle className="size-3.5 shrink-0" />}
+            {callbackNotice.text}
+          </div>
+        )}
+
+        {isLoading ? (
+          <div className="flex justify-center py-4">
+            <Spinner className="size-5" />
+          </div>
+        ) : !status?.configured ? (
+          <p className="text-xs text-text-muted">
+            GitHub integration isn't configured on this server yet — an admin needs to register a GitHub OAuth
+            App and set <span className="font-mono">GITHUB_CLIENT_ID</span>/<span className="font-mono">GITHUB_CLIENT_SECRET</span> (see{' '}
+            <span className="font-mono">.env.example</span>).
+          </p>
+        ) : status.connected && status.connection ? (
+          <>
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
+              <div className="flex items-center gap-2">
+                <Github className="size-4 text-text-muted" />
+                <div>
+                  <p className="text-sm font-medium text-text">{status.connection.github_username}</p>
+                  <p className="text-xs text-text-muted">Connected {formatTimestamp(status.connection.connected_at)}</p>
+                </div>
+              </div>
+              <Badge tone="success">Connected</Badge>
+            </div>
+            <Button size="sm" variant="secondary" loading={disconnect.isPending} onClick={() => disconnect.mutate()}>
+              Disconnect
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" icon={<Github className="size-4" />} loading={connect.isPending} onClick={() => connect.mutate()}>
+            Connect GitHub
+          </Button>
+        )}
+        {connect.isError && (
+          <p className="text-xs text-critical">
+            {connect.error instanceof ApiError ? connect.error.message : 'Failed to start GitHub connection.'}
+          </p>
+        )}
+        {disconnect.isError && (
+          <p className="text-xs text-critical">
+            {disconnect.error instanceof ApiError ? disconnect.error.message : 'Failed to disconnect GitHub.'}
+          </p>
+        )}
+      </CardBody>
+    </Card>
+  )
+}
 
 export function SettingsPage() {
   const { user } = useAuth()
@@ -106,6 +204,8 @@ export function SettingsPage() {
             </div>
           </CardBody>
         </Card>
+
+        <GithubCard />
       </div>
     </AppShell>
   )

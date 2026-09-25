@@ -5,6 +5,8 @@ import type {
   DomainEntry,
   DomainVerificationMethod,
   DomainVerifyResult,
+  GithubRepo,
+  GithubStatus,
   HistoryEntry,
   InviteEntry,
   KnowledgeEntry,
@@ -185,6 +187,21 @@ export const api = {
 
   deleteDomain: (domainId: string) =>
     apiFetch<{ message: string }>(`/api/domains/${domainId}`, { method: 'DELETE' }),
+
+  // ── GitHub integration ───────────────────────────────────────────────────
+  getGithubStatus: () => apiFetch<GithubStatus>('/api/integrations/github/status'),
+
+  getGithubAuthorizeUrl: () => apiFetch<{ authorize_url: string }>('/api/integrations/github/authorize'),
+
+  disconnectGithub: () => apiFetch<{ message: string }>('/api/integrations/github', { method: 'DELETE' }),
+
+  listGithubRepos: () => apiFetch<GithubRepo[]>('/api/integrations/github/repos'),
+
+  importGithubRepo: (fullName: string, branch: string) =>
+    apiFetch<{ path: string; filename: string }>('/api/scan/import-github-repo', {
+      method: 'POST',
+      body: JSON.stringify({ full_name: fullName, branch }),
+    }),
 }
 
 export { ApiError }

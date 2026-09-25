@@ -1,15 +1,18 @@
 import { useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { useMutation } from '@tanstack/react-query'
-import { Check, ChevronDown, FileArchive, Layers, ShieldCheck, Sparkles, UploadCloud, X } from 'lucide-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { Check, ChevronDown, ExternalLink, FileArchive, Github, Layers, ShieldCheck, Sparkles, UploadCloud, X } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { Select } from '../components/ui/Input'
 import { Spinner } from '../components/ui/Misc'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
 import { cn } from '../lib/utils'
 import { api, ApiError } from '../lib/api'
 import { SAST_MODULE_GROUPS, type ScanStartRequest } from '../lib/types'
+
+type SourceMode = 'upload' | 'github'
 
 // Every module runs on every code review -- no per-module opt out. This
 // list is sent as-is on submit; the modules section is a read-only
@@ -33,9 +36,12 @@ export function CodeReviewScanPage() {
   const rescan = (location.state as RescanState | null) ?? null
   const fileInputRef = useRef<HTMLInputElement>(null)
 
+  const [sourceMode, setSourceMode] = useState<SourceMode>('upload')
   const [file, setFile] = useState<File | null>(null)
   const [uploadedPath, setUploadedPath] = useState<string | null>(rescan?.path ?? null)
   const [rescanFilename, setRescanFilename] = useState<string | null>(rescan?.filename ?? null)
+  const [selectedRepo, setSelectedRepo] = useState('')
+  const [selectedBranch, setSelectedBranch] = useState('')
   const [expandedModule, setExpandedModule] = useState<string | null>(null)
   const [authMode, setAuthMode] = useState<AuthMode>('self')
   const [confirmAuthorized, setConfirmAuthorized] = useState('')
@@ -47,6 +53,25 @@ export function CodeReviewScanPage() {
     onSuccess: (res) => setUploadedPath(res.path),
   })
 
+  const { data: githubStatus } = useQuery({
+    queryKey: ['github-status'],
+    queryFn: api.getGithubStatus,
+    enabled: sourceMode === 'github',
+  })
+  const { data: githubRepos, isLoading: reposLoading } = useQuery({
+    queryKey: ['github-repos'],
+    queryFn: api.listGithubRepos,
+    enabled: sourceMode === 'github' && !!githubStatus?.connected,
+  })
+
+  const importRepo = useMutation({
+    mutationFn: () => api.importGithubRepo(selectedRepo, selectedBranch),
+    onSuccess: (res) => {
+      setUploadedPath(res.path)
+      setRescanFilename(res.filename)
+    },
+  })
+
   const startScan = useMutation({
     mutationFn: (req: ScanStartRequest) => api.startScan(req),
     onSuccess: (res) => navigate(`/scan/${res.scan_id}`),
@@ -56,7 +81,19 @@ export function CodeReviewScanPage() {
   const authorizationGiven =
     (authMode === 'self' && confirmAuthorized.trim().length > 0) ||
     (authMode === 'file' && authorizationPath.trim().length > 0)
-  const canSubmit = !!uploadedPath && authorizationGiven && !startScan.isPending && !upload.isPending
+  const canSubmit = !!uploadedPath && authorizationGiven && !startScan.isPending && !upload.isPending && !importRepo.isPending
+
+  function switchSourceMode(mode: SourceMode) {
+    setSourceMode(mode)
+    setFile(null)
+    setRescanFilename(null)
+    setUploadedPath(null)
+    setSelectedRepo('')
+    setSelectedBranch('')
+    upload.reset()
+    importRepo.reset()
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
 
   function pickFile(f: File | null) {
     if (!f) return
@@ -70,7 +107,10 @@ export function CodeReviewScanPage() {
     setFile(null)
     setRescanFilename(null)
     setUploadedPath(null)
+    setSelectedRepo('')
+    setSelectedBranch('')
     upload.reset()
+    importRepo.reset()
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
@@ -92,11 +132,97 @@ export function CodeReviewScanPage() {
         <Card>
           <CardHeader
             title="Codebase"
-            subtitle={rescan?.path ? 'Re-scanning a previously uploaded codebase' : 'A .zip of the project to scan, up to 150MB'}
+            subtitle={rescan?.path ? 'Re-scanning a previously uploaded codebase' : 'Upload a .zip (up to 150MB) or import a repo from GitHub'}
             action={<FileArchive className="size-4 text-text-muted" />}
           />
           <CardBody>
-            {!file && !displayName ? (
+            {!file && !displayName && !rescan?.path && (
+              <div className="mb-3 flex gap-2">
+                <button
+                  className={cn(
+                    'flex-1 rounded-lg border px-3 py-2 text-left text-sm transition-colors',
+                    sourceMode === 'upload' ? 'border-accent bg-accent-soft' : 'border-border hover:bg-surface-alt'
+                  )}
+                  onClick={() => switchSourceMode('upload')}
+                >
+                  <span className="flex items-center gap-1.5 font-medium text-text">
+                    <UploadCloud className="size-3.5" /> Upload .zip
+                  </span>
+                </button>
+                <button
+                  className={cn(
+                    'flex-1 rounded-lg border px-3 py-2 text-left text-sm transition-colors',
+                    sourceMode === 'github' ? 'border-accent bg-accent-soft' : 'border-border hover:bg-surface-alt'
+                  )}
+                  onClick={() => switchSourceMode('github')}
+                >
+                  <span className="flex items-center gap-1.5 font-medium text-text">
+                    <Github className="size-3.5" /> GitHub Repository
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {!file && !displayName && sourceMode === 'github' ? (
+              githubStatus === undefined ? (
+                <div className="flex justify-center py-6">
+                  <Spinner className="size-5" />
+                </div>
+              ) : !githubStatus.configured ? (
+                <p className="rounded-lg border border-border px-3 py-2.5 text-xs text-text-muted">
+                  GitHub integration isn't configured on this server yet.
+                </p>
+              ) : !githubStatus.connected ? (
+                <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
+                  <p className="text-xs text-text-muted">Connect a GitHub account to import a repo directly.</p>
+                  <Button size="sm" variant="secondary" icon={<ExternalLink className="size-3.5" />} onClick={() => navigate('/settings')}>
+                    Connect in Settings
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {reposLoading ? (
+                    <div className="flex justify-center py-6">
+                      <Spinner className="size-5" />
+                    </div>
+                  ) : (
+                    <Select
+                      label="Repository"
+                      options={[
+                        { label: 'Select a repository…', value: '' },
+                        ...(githubRepos ?? []).map((r) => ({
+                          label: `${r.full_name}${r.private ? ' (private)' : ''}`,
+                          value: r.full_name,
+                        })),
+                      ]}
+                      value={selectedRepo}
+                      onChange={(e) => {
+                        const fullName = e.target.value
+                        setSelectedRepo(fullName)
+                        const repo = (githubRepos ?? []).find((r) => r.full_name === fullName)
+                        setSelectedBranch(repo?.default_branch ?? '')
+                      }}
+                    />
+                  )}
+                  {selectedRepo && (
+                    <Button
+                      size="sm"
+                      icon={<Github className="size-3.5" />}
+                      loading={importRepo.isPending}
+                      onClick={() => importRepo.mutate()}
+                    >
+                      Import {selectedRepo}
+                      {selectedBranch ? `@${selectedBranch}` : ''}
+                    </Button>
+                  )}
+                  {importRepo.isError && (
+                    <p className="text-xs text-critical">
+                      {importRepo.error instanceof ApiError ? importRepo.error.message : 'Failed to import repository.'}
+                    </p>
+                  )}
+                </div>
+              )
+            ) : !file && !displayName ? (
               <label
                 onDragOver={(e) => {
                   e.preventDefault()
@@ -129,7 +255,7 @@ export function CodeReviewScanPage() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-text">{displayName}</p>
                   <p className="text-xs text-text-muted">
-                    {file ? formatBytes(file.size) : 'Already uploaded — no need to re-upload'}
+                    {file ? formatBytes(file.size) : 'Ready to scan'}
                   </p>
                 </div>
                 {upload.isPending && <Spinner className="size-4 shrink-0" />}
@@ -215,10 +341,12 @@ export function CodeReviewScanPage() {
         <div className="flex items-center justify-between rounded-xl border border-border bg-surface px-5 py-4">
           <p className="text-xs text-text-muted">
             {!displayName
-              ? 'Upload a codebase to continue.'
+              ? 'Upload a codebase or import a GitHub repo to continue.'
               : upload.isPending
                 ? 'Uploading and extracting archive…'
-                : !authorizationGiven
+                : importRepo.isPending
+                  ? 'Importing repository…'
+                  : !authorizationGiven
                   ? 'Authorization is required before a scan can launch.'
                   : `Ready to scan ${displayName} across all ${ALL_MODULES.length} modules.`}
           </p>
