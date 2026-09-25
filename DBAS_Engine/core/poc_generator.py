@@ -190,8 +190,53 @@ class POCGenerator:
             req = event.get("request_data", {})
             metric = event.get("success_metric", "Success")
             
-            # Deduplication key based on module, vulnerability type, and target URL
-            dedup_key = (module_name, name, req.get("url", ""))
+            # Deduplication key based on module, vulnerability type, and
+            # target URL -- collapsing repeat evidence of the SAME
+            # underlying instance (e.g. a DAST module trying several
+            # traversal-depth payloads against one endpoint until one
+            # succeeds) down to one reported finding is correct there,
+            # since (module, name, url) genuinely identifies one instance
+            # for DAST-shaped events.
+            #
+            # It's wrong for SAST-shaped events (method LOCAL_SCAN/SCA_SCAN,
+            # from codebase_scanner.py/sca_scanner.py): `url` there is a
+            # FILE path, and `name` is a broad category
+            # ("XSS_InnerHTML_Pattern", "SCA_Vulnerability") shared by every
+            # instance of that category in the whole codebase -- so two
+            # genuinely different vulnerable lines in the same file (or two
+            # different vulnerable packages that happen to share a
+            # manifest) collapsed into ONE reported finding, silently
+            # dropping real, distinct findings from the client-facing
+            # report. Confirmed in practice: a real scan with 6 distinct
+            # innerHTML sinks across 2 files reported only 2. Those events
+            # carry a Line and/or Fingerprint header identifying the exact
+            # instance -- include them in the key when present so same-file
+            # duplicates of the same rule stay distinct, without changing
+            # dedup behavior for DAST events (which never set these).
+            # For SAST-shaped events (method LOCAL_SCAN from
+            # codebase_scanner.py, SCA_SCAN from sca_scanner.py), fold the
+            # WHOLE headers dict into the key instead of just one field:
+            # codebase_scanner's "Fingerprint" alone isn't reliable here --
+            # it's a hash of (rule_id, file, code snippet TEXT), deliberately
+            # content-based so the separate triage/ignore feature can
+            # suppress "this exact pattern" wherever it recurs, which means
+            # two genuinely different lines with byte-identical code (e.g.
+            # the same one-liner `el.innerHTML = x;` appearing twice) share
+            # one fingerprint -- but they never share a Line. sca_scanner
+            # carries no Line/Fingerprint at all, only Library/Version/CVE,
+            # which together are exactly what distinguishes one vulnerable
+            # package from another in the same manifest. Left at "" (no
+            # change to the key) for every other method, so DAST dedup
+            # behavior -- collapsing repeat evidence of the same instance,
+            # e.g. several traversal-depth payloads against one endpoint --
+            # is unaffected.
+            method = (req.get("method") or "").upper() if isinstance(req, dict) else ""
+            if method in ("LOCAL_SCAN", "SCA_SCAN"):
+                headers = req.get("headers", {}) if isinstance(req, dict) else {}
+                instance_id = tuple(sorted(headers.items()))
+            else:
+                instance_id = ""
+            dedup_key = (module_name, name, req.get("url", ""), instance_id)
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)

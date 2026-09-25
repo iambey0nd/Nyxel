@@ -611,12 +611,30 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         # not one per payload. Without this, a single real LFI would show up
         # as four duplicate "Critical" findings, inflating the count and
         # looking wrong in front of anyone reviewing the report.
+        # Same fine-grained key poc_generator.process_events() uses: for a
+        # SAST scan, req.target is the whole scanned directory for every
+        # finding, so keying purely on (vuln_name, mod_name, req.target)
+        # would collapse every instance of a vulnerability category found
+        # ANYWHERE in the codebase into one -- e.g. 6 distinct innerHTML
+        # sinks across 2 files down to 1. SAST-shaped PoCs carry a Line
+        # and/or Fingerprint header identifying the exact instance; include
+        # it when present so real distinct findings stay distinct, while
+        # DAST findings (which don't set these) keep collapsing repeat
+        # evidence of the same instance into one, as intended.
+        def _instance_id(poc):
+            req_data = poc.get("request_data", {}) if isinstance(poc.get("request_data"), dict) else {}
+            method = (req_data.get("method") or "").upper()
+            if method in ("LOCAL_SCAN", "SCA_SCAN"):
+                headers = req_data.get("headers", {}) if isinstance(req_data, dict) else {}
+                return tuple(sorted(headers.items()))
+            return ""
+
         seen_findings = set()
         remediation_items = []
         for mod_name, mod_pocs in pocs.items():
             for poc in mod_pocs:
                 vuln_name = poc.get("vulnerability", "Vulnerability Detected")
-                dedup_key = (vuln_name, mod_name, req.target)
+                dedup_key = (vuln_name, mod_name, req.target, _instance_id(poc))
                 if dedup_key in seen_findings:
                     continue
                 seen_findings.add(dedup_key)
@@ -636,7 +654,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         for mod_name, mod_pocs in pocs.items():
             for poc in mod_pocs:
                 vuln_name = poc.get("vulnerability", "Vulnerability Detected")
-                dedup_key = (vuln_name, mod_name, req.target)
+                dedup_key = (vuln_name, mod_name, req.target, _instance_id(poc))
                 if dedup_key in seen_findings:
                     continue
                 seen_findings.add(dedup_key)
