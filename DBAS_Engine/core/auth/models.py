@@ -137,6 +137,14 @@ class GithubConnection(Base):
     how it's protected at rest (Fernet, with a locally-generated key
     mirroring the pattern core/authorization.py and core/auth/security.py
     already use for their own signing keys).
+
+    token_expires_at / encrypted_refresh_token are nullable because
+    whether GitHub issues an expiring token at all depends on the
+    operator's OAuth App having "Expire user authorization tokens"
+    enabled -- an older/unconfigured app can still return a token that
+    never expires, in which case both stay null and
+    github_integration.ensure_valid_token() treats that as "nothing to
+    refresh," not an error.
     """
     __tablename__ = "github_connections"
 
@@ -145,6 +153,9 @@ class GithubConnection(Base):
     user = relationship("User")
     github_username = Column(String, nullable=False)
     encrypted_access_token = Column(String, nullable=False)
+    encrypted_refresh_token = Column(String, nullable=True)
+    token_expires_at = Column(DateTime(timezone=True), nullable=True)
+    refresh_token_expires_at = Column(DateTime(timezone=True), nullable=True)
     scopes = Column(String, nullable=True)
     connected_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 

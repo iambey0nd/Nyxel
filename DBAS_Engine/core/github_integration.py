@@ -24,6 +24,7 @@ import os
 import secrets
 import tarfile
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
@@ -122,6 +123,35 @@ def build_authorize_url(state: str) -> str:
     return f"https://github.com/login/oauth/authorize?{urlencode(params)}"
 
 
+def _parse_token_response(data: dict) -> dict:
+    """
+    Common shape for both the initial code exchange and a refresh --
+    GitHub returns the same fields either way. expires_in/refresh_token
+    are only present at all when the OAuth App has "Expire user
+    authorization tokens" enabled; when it doesn't, GitHub returns just
+    access_token/scope/token_type and the connection's token never
+    expires. Both cases are valid and handled -- see ensure_valid_token().
+    """
+    if "error" in data:
+        raise GithubIntegrationError(
+            f"GitHub rejected the request: {data.get('error_description', data['error'])}"
+        )
+    access_token = data.get("access_token")
+    if not access_token:
+        raise GithubIntegrationError("GitHub's token response didn't include an access_token.")
+
+    now = datetime.now(timezone.utc)
+    expires_in = data.get("expires_in")
+    refresh_expires_in = data.get("refresh_token_expires_in")
+    return {
+        "access_token": access_token,
+        "scope": data.get("scope", ""),
+        "refresh_token": data.get("refresh_token"),
+        "expires_at": (now + timedelta(seconds=int(expires_in))) if expires_in else None,
+        "refresh_token_expires_at": (now + timedelta(seconds=int(refresh_expires_in))) if refresh_expires_in else None,
+    }
+
+
 def exchange_code_for_token(code: str) -> dict:
     """Server-to-server exchange -- outbound only, works from any
     environment with internet access regardless of whether DBAS itself is
@@ -142,15 +172,83 @@ def exchange_code_for_token(code: str) -> dict:
         data = resp.json()
     except requests.RequestException as e:
         raise GithubIntegrationError(f"Failed to reach GitHub for token exchange: {e}")
+    return _parse_token_response(data)
 
-    if "error" in data:
-        raise GithubIntegrationError(
-            f"GitHub rejected the OAuth code: {data.get('error_description', data['error'])}"
+
+def refresh_access_token(refresh_token: str) -> dict:
+    """Exchanges a still-valid refresh_token for a new access_token (and,
+    since GitHub rotates refresh tokens on every use, typically a new
+    refresh_token too -- the caller must persist whatever comes back, not
+    just reuse the old refresh_token next time)."""
+    try:
+        resp = requests.post(
+            "https://github.com/login/oauth/access_token",
+            headers={"Accept": "application/json"},
+            data={
+                "client_id": GITHUB_CLIENT_ID,
+                "client_secret": GITHUB_CLIENT_SECRET,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+            timeout=_REQUEST_TIMEOUT,
         )
-    access_token = data.get("access_token")
-    if not access_token:
-        raise GithubIntegrationError("GitHub's token response didn't include an access_token.")
-    return {"access_token": access_token, "scope": data.get("scope", "")}
+        resp.raise_for_status()
+        data = resp.json()
+    except requests.RequestException as e:
+        raise GithubIntegrationError(f"Failed to reach GitHub to refresh the access token: {e}")
+    return _parse_token_response(data)
+
+
+def ensure_valid_token(
+    encrypted_access_token: str,
+    encrypted_refresh_token: Optional[str],
+    expires_at: Optional[datetime],
+) -> dict:
+    """
+    Returns {"access_token": <plaintext, ready to call the GitHub API
+    with>, "refreshed": bool, and -- only when refreshed is True -- the
+    new encrypted_access_token/encrypted_refresh_token/expires_at/
+    refresh_token_expires_at fields the caller must persist to the
+    GithubConnection row (this function has no DB access itself; it's
+    called from github_router.py and server.py, which do).
+
+    expires_at is None whenever the connection's token doesn't expire at
+    all (see GithubConnection's docstring) -- that's the common case for
+    an OAuth App without "Expire user authorization tokens" enabled, and
+    is simply "nothing to refresh," not an error condition.
+    """
+    access_token = decrypt_token(encrypted_access_token)
+    if expires_at is None:
+        return {"access_token": access_token, "refreshed": False}
+
+    # 2-minute buffer so a token that's valid right now doesn't expire
+    # mid-request against a slow GitHub API call.
+    if expires_at > datetime.now(timezone.utc) + timedelta(minutes=2):
+        return {"access_token": access_token, "refreshed": False}
+
+    if not encrypted_refresh_token:
+        raise GithubIntegrationError(
+            "This GitHub connection's access token has expired and no refresh token was stored — "
+            "reconnect the account in Settings."
+        )
+
+    refresh_token = decrypt_token(encrypted_refresh_token)
+    try:
+        refreshed = refresh_access_token(refresh_token)
+    except GithubIntegrationError:
+        raise GithubIntegrationError(
+            "This GitHub connection's refresh token was rejected (it may have expired or been revoked) — "
+            "reconnect the account in Settings."
+        )
+
+    return {
+        "access_token": refreshed["access_token"],
+        "refreshed": True,
+        "encrypted_access_token": encrypt_token(refreshed["access_token"]),
+        "encrypted_refresh_token": encrypt_token(refreshed["refresh_token"]) if refreshed.get("refresh_token") else encrypted_refresh_token,
+        "expires_at": refreshed["expires_at"],
+        "refresh_token_expires_at": refreshed["refresh_token_expires_at"],
+    }
 
 
 def get_authenticated_user(access_token: str) -> dict:

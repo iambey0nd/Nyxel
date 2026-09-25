@@ -219,6 +219,7 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
     from core.auth.dependencies import get_current_user
     from core.auth.models import GithubConnection
     from core.auth.db import SessionLocal
+    from core.auth.github_router import apply_token_refresh
     import core.github_integration as gh
 
     db = SessionLocal()
@@ -235,7 +236,12 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
         conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
         if not conn:
             raise HTTPException(status_code=400, detail="No GitHub account connected — connect one in Settings first.")
-        access_token = gh.decrypt_token(conn.encrypted_access_token)
+        try:
+            token_result = gh.ensure_valid_token(conn.encrypted_access_token, conn.encrypted_refresh_token, conn.token_expires_at)
+        except gh.GithubIntegrationError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        apply_token_refresh(db, conn, token_result)
+        access_token = token_result["access_token"]
     finally:
         db.close()
 

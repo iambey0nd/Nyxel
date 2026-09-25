@@ -89,16 +89,23 @@ def github_callback(
     except gh.GithubIntegrationError:
         return _redirect("github=error&reason=exchange_failed")
 
+    encrypted_refresh = gh.encrypt_token(token_data["refresh_token"]) if token_data.get("refresh_token") else None
     conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
     if conn:
         conn.github_username = gh_user.get("login", "")
         conn.encrypted_access_token = gh.encrypt_token(token_data["access_token"])
+        conn.encrypted_refresh_token = encrypted_refresh
+        conn.token_expires_at = token_data.get("expires_at")
+        conn.refresh_token_expires_at = token_data.get("refresh_token_expires_at")
         conn.scopes = token_data.get("scope", "")
     else:
         conn = GithubConnection(
             user_id=user.id,
             github_username=gh_user.get("login", ""),
             encrypted_access_token=gh.encrypt_token(token_data["access_token"]),
+            encrypted_refresh_token=encrypted_refresh,
+            token_expires_at=token_data.get("expires_at"),
+            refresh_token_expires_at=token_data.get("refresh_token_expires_at"),
             scopes=token_data.get("scope", ""),
         )
         db.add(conn)
@@ -116,6 +123,21 @@ def github_disconnect(user: User = Depends(get_current_user), db: Session = Depe
     return {"message": "GitHub account disconnected."}
 
 
+def apply_token_refresh(db: Session, conn: GithubConnection, result: dict):
+    """Persists a refreshed access/refresh token pair from
+    gh.ensure_valid_token() back onto the GithubConnection row -- shared
+    between this router's /repos endpoint and server.py's
+    /api/scan/import-github-repo, since both call ensure_valid_token()
+    before using the token and both need to save it if a refresh happened."""
+    if not result.get("refreshed"):
+        return
+    conn.encrypted_access_token = result["encrypted_access_token"]
+    conn.encrypted_refresh_token = result["encrypted_refresh_token"]
+    conn.token_expires_at = result["expires_at"]
+    conn.refresh_token_expires_at = result["refresh_token_expires_at"]
+    db.commit()
+
+
 @router.get("/api/integrations/github/repos")
 @limiter.limit("30/minute")
 def github_list_repos(
@@ -127,7 +149,8 @@ def github_list_repos(
     if not conn:
         raise HTTPException(status_code=400, detail="No GitHub account connected yet.")
     try:
-        access_token = gh.decrypt_token(conn.encrypted_access_token)
-        return gh.list_repos(access_token)
+        token_result = gh.ensure_valid_token(conn.encrypted_access_token, conn.encrypted_refresh_token, conn.token_expires_at)
+        apply_token_refresh(db, conn, token_result)
+        return gh.list_repos(token_result["access_token"])
     except gh.GithubIntegrationError as e:
         raise HTTPException(status_code=502, detail=str(e))
