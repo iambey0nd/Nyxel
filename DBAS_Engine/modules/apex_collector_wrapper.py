@@ -1,6 +1,7 @@
 import sys
 import os
 import asyncio
+from urllib.parse import urlparse
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "apex_collector"))
@@ -103,8 +104,21 @@ class ApexCollectorModule(BaseModule):
             if not posture:
                 continue
             total_pages += 1
+            page_url = page.get("url", self.target)
             for header in posture.get("missing", []):
-                missing_on_pages.setdefault(header, []).append(page.get("url", self.target))
+                # BUG FIX: Strict-Transport-Security tells a browser "always
+                # upgrade this origin to HTTPS" -- it has no meaning and no
+                # missing-header risk on a page that was never HTTPS in the
+                # first place (there's no downgrade to defend against when
+                # there was never an upgrade). Flagging it as "missing" on a
+                # plain-http:// page/dev instance is a false positive;
+                # verified in practice on this app's own http://localhost
+                # instance, which correctly has no HSTS header and no HTTPS
+                # at all -- there's nothing to fix here. Every other header
+                # in _HEADER_RISK is meaningful regardless of scheme.
+                if header == "strict-transport-security" and urlparse(page_url).scheme != "https":
+                    continue
+                missing_on_pages.setdefault(header, []).append(page_url)
 
         if total_pages == 0:
             return

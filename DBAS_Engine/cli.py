@@ -57,6 +57,16 @@ Examples:
     parser.add_argument("--tor-control-port", type=int, default=9051, help="Tor control port, used to rotate circuits between request batches (default 9051)")
     parser.add_argument("--tor-control-password", default="", help="Tor control port password, if ControlPort auth is configured (leave blank for cookie/no-auth setups)")
     parser.add_argument("--distributed-volume", type=int, default=20, help="Number of requests Distributed Attack Assessor sends, spread across whatever IP source is available. Kept modest by default to stay within the orchestrator's 300s per-module timeout — see distributed_attack_assessor.py.")
+    parser.add_argument("--cred-stuff-max-pairs", type=int, default=0, help="Cap on how many username:password pairs Credential Stuffer tries from its loaded list (config/credential_dump.txt, or the .example fallback) before stopping. 0 (default) means no cap -- try every loaded pair. Useful to bound run time against a large public wordlist-derived combo list.")
+    parser.add_argument("--lfi-max-guess-pages", type=int, default=15, help="Cap on how many distinct crawled base pages LFI Tester's blind-guessing sweep (GUESSED_PARAM_NAMES, run against pages with no LFI-looking param already in the URL) will cover. This sweep is what drives request count into the thousands against a large multi-page site; params already visible in a URL's query string are tested on every page regardless of this cap, since that's a small, high-signal set.")
+    parser.add_argument("--no-waf-backoff", action="store_true", help="Disable the automatic sleep-and-retry backoff that every module's HTTP session applies on a 429 response (honors Retry-After up to 3 retries per request by default). Against a target that's genuinely rate-limiting a large multi-endpoint scan, honoring that fully can compound into hours of pure sleeping; this trades a faster scan for accepting some 429s going through unretried.")
+    parser.add_argument("--api-key", default="", help="Operator/enterprise API key sent on every request this scan makes (via --api-key-header, default X-WorldMonitor-Key). Unlocks routes gated behind an app-level API key check -- distinct from --session-cookie (browser session) or --jwt-token (bearer JWT). Without this, any endpoint that 401s purely on a missing API key stays untestable for the injection/logic modules for the whole scan.")
+    parser.add_argument("--api-key-header", default="X-WorldMonitor-Key", help="Header name --api-key is sent as (default: X-WorldMonitor-Key).")
+    parser.add_argument("--llm-validate", action="store_true", help="Have an LLM independently review each GROUPED finding's raw evidence (the exact request sent + the recorded signal) and render a CONFIRMED/FALSE_POSITIVE/UNCERTAIN verdict with reasoning, the same way a human reviewer hand-verifies a finding before trusting it. One AI call per distinct finding, not per affected endpoint. Uses --llm-provider to pick anthropic (paid API key), groq (hosted, free tier, no credit card), or ollama (local model, free, no key but needs local RAM); silently disabled (with a warning) if a required key is missing, so a scan never fails just because AI validation wasn't configured.")
+    parser.add_argument("--llm-provider", default="anthropic", choices=["anthropic", "groq", "ollama"], help="Which backend --llm-validate calls: 'anthropic' (Claude via API, needs a paid key), 'groq' (hosted free-tier model e.g. openai/gpt-oss-120b, needs a free key from console.groq.com, no credit card, no local resource cost), or 'ollama' (a locally-running model, free, no key, but needs spare local RAM -- default http://localhost:11434). Default: anthropic.")
+    parser.add_argument("--llm-api-key", default="", help="API key for --llm-validate (provider anthropic or groq). Falls back to the ANTHROPIC_API_KEY or GROQ_API_KEY environment variable (matching --llm-provider) if omitted. Not needed for --llm-provider ollama.")
+    parser.add_argument("--llm-model", default="", help="Model name for --llm-validate. Defaults to claude-sonnet-5 (anthropic), openai/gpt-oss-120b (groq), or deepseek-r1:8b (ollama).")
+    parser.add_argument("--llm-base-url", default="", help="Base URL for --llm-provider ollama (default: http://localhost:11434). Ignored for provider anthropic/groq.")
     parser.add_argument("--dict-attack-max-passwords", type=int, default=25, help="Number of passwords Dictionary Attack tries from its wordlist (which has 9999 entries) before stopping. Module estimates its own timeout from this so a larger value won't get silently truncated, but a large run will genuinely take a long time (Selenium-driven, ~10-15s/attempt).")
     parser.add_argument("--dict-attack-verbose", action="store_true", help="Print per-attempt diagnostics for Dictionary Attack: which URL/keyword decided pass or fail for each password tried. Off by default (noisy across a full wordlist) -- turn on when a run looks wrong against a real target and you need to see why a specific attempt was classified as a failure.")
     parser.add_argument("--remediation-check", default="", help="Path to a prior DBAS JSON report (reports/dbas_report_*.json). Retests every finding in it against the current target and classifies each as Fixed/Still Vulnerable/Inconclusive. Implies the 'remediation_check' module regardless of --modules.")
@@ -269,6 +279,16 @@ Examples:
         "tor_control_port": args.tor_control_port,
         "tor_control_password": args.tor_control_password or None,
         "distributed_volume": args.distributed_volume,
+        "cred_stuff_max_pairs": args.cred_stuff_max_pairs,
+        "lfi_max_guess_pages": args.lfi_max_guess_pages,
+        "disable_waf_backoff": args.no_waf_backoff,
+        "api_key": args.api_key,
+        "api_key_header": args.api_key_header,
+        "llm_validate": args.llm_validate,
+        "llm_provider": args.llm_provider,
+        "llm_api_key": args.llm_api_key,
+        "llm_model": args.llm_model,
+        "llm_base_url": args.llm_base_url,
         "dict_attack_max_passwords": args.dict_attack_max_passwords,
         "dict_attack_verbose": args.dict_attack_verbose,
         "authorization": authorization,

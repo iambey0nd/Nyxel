@@ -65,20 +65,31 @@ class IDORTesterModule(BaseModule):
         return "IDOR Tester"
 
     def _extract_ids_from_url(self, url):
-        """Extract any numeric or UUID IDs from the target URL path."""
+        """
+        Extract any numeric or UUID IDs from the target URL path, recording
+        the ID's exact character span within `url` (not just its string
+        value) -- needed so a later ID substitution can replace precisely
+        that occurrence. A naive url.replace(f"/{original_id}", ...) would
+        replace EVERY occurrence of that substring: for /api/v1/users/1,
+        replacing "/1" also corrupts the unrelated "/v1/" version segment,
+        silently testing a mangled URL instead of the intended one.
+        """
         parsed = urlparse(url)
         path = parsed.path
+        path_offset = url.index(path) if path else 0
 
         found_ids = []
         for pattern in ID_PATH_PATTERNS:
-            matches = re.findall(pattern, path)
-            for match in matches:
-                if isinstance(match, tuple):
-                    resource_type, resource_id = match
+            for m in re.finditer(pattern, path):
+                groups = m.groups()
+                if len(groups) == 2:
+                    resource_type, resource_id = groups
                     found_ids.append({
                         "resource": resource_type,
                         "id": resource_id,
                         "pattern": pattern,
+                        "id_start": path_offset + m.start(2),
+                        "id_end": path_offset + m.end(2),
                     })
         return found_ids
 
@@ -192,10 +203,11 @@ class IDORTesterModule(BaseModule):
                 # UUID
                 continue
 
+            id_start, id_end = item["id_start"], item["id_end"]
             for new_id in test_ids_to_try:
                 if new_id < 0:
                     continue
-                modified_url = url.replace(f"/{original_id}", f"/{new_id}")
+                modified_url = url[:id_start] + str(new_id) + url[id_end:]
                 try:
                     resp = self.session.get(
                         modified_url, timeout=self.req_timeout, verify=False)
@@ -210,7 +222,7 @@ class IDORTesterModule(BaseModule):
                         # any ID at all, which isn't an authorization
                         # bypass — it's the page working as intended.
                         control_id = original_int + 999999937
-                        control_url = url.replace(f"/{original_id}", f"/{control_id}")
+                        control_url = url[:id_start] + str(control_id) + url[id_end:]
                         control_looks_same = False
                         try:
                             control_resp = self.session.get(
@@ -327,6 +339,94 @@ class IDORTesterModule(BaseModule):
 
         return findings
 
+    def _test_json_body_id_manipulation(self, url, method, example_body, numeric_id_fields):
+        """
+        Schema-aware IDOR against a JSON-RPC-style POST/PUT/PATCH body (see
+        sqli_scanner.py's _test_json_body_injection for why the JSON-body
+        surface needs its own path at all -- every other IDOR check here
+        works on a URL path/query ID, which a typed JSON object has none of).
+
+        numeric_id_fields are schema-declared integer/number fields whose
+        NAME looks like an ID (userId, orderId, ...) and that carry a real
+        numeric value in the example -- mutating them to a nearby value and
+        comparing against a control ID (same discipline
+        _test_id_manipulation_in_target uses) rules out an endpoint that
+        just renders the same generic content for any ID, which would
+        otherwise look identical to a real cross-ID access bypass.
+        """
+        findings = []
+        for field in numeric_id_fields:
+            original_value = example_body.get(field)
+            if not isinstance(original_value, (int, float)):
+                continue
+            try:
+                original_int = int(original_value)
+            except (TypeError, ValueError):
+                continue
+
+            for offset in (-1, 1, 2, 10):
+                new_id = original_int + offset
+                if new_id < 0:
+                    continue
+                test_body = dict(example_body)
+                test_body[field] = new_id
+                try:
+                    resp = self.session.request(method, url, json=test_body, timeout=self.req_timeout, verify=False)
+                except requests.RequestException:
+                    continue
+                if resp.status_code != 200 or len(resp.text) <= 50:
+                    continue
+
+                # Control: a definitely-different, far-off ID. If it looks
+                # the same as the mutated-ID response, this endpoint just
+                # renders generic content regardless of ID -- not IDOR.
+                control_id = original_int + 999999937
+                control_body = dict(example_body)
+                control_body[field] = control_id
+                try:
+                    control_resp = self.session.request(method, url, json=control_body, timeout=self.req_timeout, verify=False)
+                    # A lower/tighter bar than _test_id_manipulation_in_target's
+                    # HTML-page threshold (max(50, 5%)) -- that was tuned for
+                    # full rendered pages, where 50 bytes of template noise is
+                    # nothing. A compact JSON API response can be under 150
+                    # bytes total, where a genuine per-ID content difference
+                    # (a few distinct field values) is itself only a few dozen
+                    # bytes -- the HTML-page threshold would swallow real
+                    # evidence as "looks the same" (confirmed empirically:
+                    # a 24-byte difference on a 111-byte response tripped it).
+                    # Same "compact JSON needs its own bar" precedent this
+                    # module already uses in _test_cross_session_access.
+                    control_looks_same = (
+                        control_resp.status_code == 200
+                        and abs(len(control_resp.text) - len(resp.text)) < max(10, len(resp.text) * 0.05)
+                    )
+                except requests.RequestException:
+                    control_looks_same = False
+                if control_looks_same:
+                    continue
+
+                finding = {
+                    "endpoint": url, "type": "json_body_id_manipulation",
+                    "field": field, "original_value": original_int,
+                    "accessed_value": new_id, "status": resp.status_code,
+                    "method": method,
+                }
+                findings.append(finding)
+                req_data = {
+                    "url": url, "method": method,
+                    "headers": {"Content-Type": "application/json"},
+                    "data": test_body,
+                }
+                self.log_poc_event(
+                    "IDOR", req_data,
+                    f"IDOR: JSON body field '{field}' ({method} {url}) changed from {original_int} to "
+                    f"{new_id} — got substantive HTTP 200, distinct from a control response using an "
+                    f"unrelated ID ({control_id})",
+                    severity="High"
+                )
+                break
+        return findings
+
     def _test_cross_session_access(self, urls_to_probe):
         """
         The strongest possible IDOR proof: does a SECOND, independently
@@ -439,18 +539,37 @@ class IDORTesterModule(BaseModule):
             # URL itself and in every page/endpoint recon actually crawled
             # (config["crawled_pages_list"]), instead of only guessing.
             urls_to_probe = [self.target]
+            json_body_targets = {}
             crawled_list = self.config.get("crawled_pages_list", [])
             for page in crawled_list:
                 if isinstance(page, dict):
                     url = page.get("url")
                     if url and url not in urls_to_probe:
                         urls_to_probe.append(url)
+                    if url and page.get("json_body_example") and page.get("json_body_numeric_id_fields"):
+                        json_body_targets[url] = {
+                            "method": page.get("json_body_method", "POST"),
+                            "example": page["json_body_example"],
+                            "numeric_id_fields": page["json_body_numeric_id_fields"],
+                        }
 
             print(f"    [IDOR Tester] Probing {len(urls_to_probe)} discovered endpoint(s) for ID manipulation.")
             for url in urls_to_probe:
                 manip_findings = self._test_id_manipulation_in_target(url)
                 if manip_findings:
                     results["url_id_manipulation"].extend(manip_findings)
+
+                json_target = json_body_targets.get(url)
+                if json_target:
+                    json_findings = self._test_json_body_id_manipulation(
+                        url, json_target["method"], json_target["example"], json_target["numeric_id_fields"]
+                    )
+                    if json_findings:
+                        results["url_id_manipulation"].extend(json_findings)
+
+            if json_body_targets:
+                print(f"    [IDOR Tester] Tested {len(json_body_targets)} schema-discovered JSON request "
+                      f"body endpoint(s) with numeric ID field(s) (OpenAPI-derived).")
 
             # 2. Fallback/guessed endpoint enumeration: only useful when the
             # target exposes common REST-style resource paths. Kept as a

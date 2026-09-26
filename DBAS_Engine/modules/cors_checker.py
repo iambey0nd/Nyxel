@@ -39,6 +39,7 @@ response is world-readable AS THE LOGGED-IN VICTIM."
 
 import sys
 import os
+import uuid
 import requests
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -81,7 +82,8 @@ class CORSCheckerModule(BaseModule):
     def display_name(self):
         return "CORS Checker"
 
-    def _classify(self, label: str, injected_origin: str, acao: str, acac: str, real_domain: str) -> dict:
+    def _classify(self, label: str, injected_origin: str, acao: str, acac: str, real_domain: str,
+                  is_static: bool = False) -> dict:
         """Returns a finding dict if this response is a real misconfiguration, else None."""
         acac_true = (acac or "").strip().lower() == "true"
 
@@ -100,7 +102,48 @@ class CORSCheckerModule(BaseModule):
         if acao != injected_origin:
             return None  # not reflected — nothing to report for this probe
 
-        # From here, ACAO reflects our crafted origin verbatim.
+        # BUG FIX: matching `acao == injected_origin` alone doesn't prove the
+        # server actually REFLECTS the Origin it's sent -- a server that
+        # returns a fixed, hardcoded ACAO value regardless of input will
+        # "match" by pure coincidence on whichever probe happens to send
+        # that exact value as its `injected_origin` (confirmed in practice:
+        # the protocol_downgrade probe sends `http://{real_domain}`, and a
+        # target with a static "allow http://localhost" dev-mode default
+        # matched it on every single endpoint -- verified independently via
+        # curl with five unrelated Origins, e.g. 'http://evil.com' and
+        # 'null', which ALL got back the identical static ACAO instead of
+        # being reflected, denied, or rejected). `is_static` (set by the
+        # caller from a real per-URL control probe using a random,
+        # never-coincidental Origin) distinguishes "the server tracks
+        # whatever Origin I send" from "the server always says the same
+        # thing" -- only the former is the "reflects an attacker-controlled
+        # Origin" vulnerability this module claims to detect.
+        if is_static:
+            return {
+                "issue": "Static Access-Control-Allow-Origin value does not match the real origin",
+                # Genuinely lower severity than true reflection: exploitable
+                # only by whatever can actually present a request with
+                # Origin set to exactly this fixed value (e.g. another local
+                # process/site sharing that exact origin) -- NOT by an
+                # arbitrary attacker-controlled website, since the server
+                # ignores the Origin header entirely rather than trusting it.
+                "severity": "Medium" if acac_true else "Low",
+                "detail": (
+                    f"Access-Control-Allow-Origin is hardcoded to '{acao}' regardless of the Origin sent "
+                    f"(confirmed static, not reflected, via a control probe with an unrelated random Origin "
+                    f"that got the identical ACAO back) — it coincidentally matched this probe's crafted "
+                    f"Origin ('{injected_origin}'). This is not exploitable by an arbitrary attacker site the "
+                    f"way a true reflection bug would be; it's only reachable by whatever can present a "
+                    f"request with Origin exactly '{acao}'."
+                    + (" Access-Control-Allow-Credentials: true is also set, which still makes this worth "
+                       "fixing (a static allow-value for a non-canonical origin plus credentials is bad "
+                       "practice), but it's a configuration cleanup item, not a cross-site exploitation "
+                       "primitive." if acac_true else "")
+                ),
+            }
+
+        # From here, ACAO genuinely reflects our crafted origin (verified
+        # non-static via the control probe).
         severity = "Critical" if acac_true else "High"
         cred_note = ("Access-Control-Allow-Credentials: true is also set, so this is directly exploitable — "
                       "any website can read this endpoint's response AS THE LOGGED-IN VICTIM via a background "
@@ -159,6 +202,32 @@ class CORSCheckerModule(BaseModule):
         real_domain = urlparse(url).hostname or ""
         test_origins = _build_test_origins(real_domain)
 
+        # Control probe: a random, never-coincidental Origin that no crafted
+        # probe below would ever naturally produce. Its ACAO establishes
+        # whether this endpoint's CORS response actually varies with the
+        # Origin header at all -- see the long comment in _classify() for
+        # why this is necessary to tell real reflection apart from a static
+        # ACAO value that happens to match one particular probe's Origin.
+        control_origin = f"https://dbas-cors-control-{uuid.uuid4().hex[:16]}.example"
+        control_acao = None
+        # One retry: a lone transient timeout/connection blip on just this
+        # one probe (out of several requests per endpoint, across a whole
+        # crawl) would otherwise leave is_static permanently False for this
+        # URL and let a static-ACAO endpoint slip through misclassified as
+        # "genuinely reflects" -- confirmed happening in practice (2 of 237
+        # endpoints in one run), re-curling those exact endpoints immediately
+        # after showed the same static behavior as every other endpoint.
+        for _ in range(2):
+            try:
+                control_resp = self.session.get(
+                    url, timeout=self.req_timeout, verify=False,
+                    headers={"Origin": control_origin},
+                )
+                control_acao = control_resp.headers.get("Access-Control-Allow-Origin", "")
+                break
+            except requests.RequestException:
+                continue  # if both attempts fail, control_acao stays None -- treated as unknown, not static
+
         for label, injected_origin in test_origins:
             try:
                 resp = self.session.get(
@@ -173,7 +242,13 @@ class CORSCheckerModule(BaseModule):
             if not acao:
                 continue
 
-            classification = self._classify(label, injected_origin, acao, acac, real_domain)
+            # Static (not genuinely origin-dependent) if the control probe's
+            # totally unrelated random Origin got back the exact same ACAO
+            # this probe did -- the server isn't reflecting either one, it's
+            # returning a fixed value that happened to coincide here.
+            is_static = control_acao is not None and control_acao == acao and acao != "*"
+
+            classification = self._classify(label, injected_origin, acao, acac, real_domain, is_static=is_static)
             if not classification:
                 continue
 

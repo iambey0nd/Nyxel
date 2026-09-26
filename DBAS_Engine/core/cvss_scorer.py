@@ -197,6 +197,29 @@ CVSS_DATABASE = {
         "cwe": "CWE-79",
         "description": "Reflected cross-site scripting vulnerability detected"
     },
+    # Added for xss_scanner.py's schema-aware JSON-body fuzzing
+    # (_test_json_body_reflection): deliberately a distinct, lower-severity
+    # entry from Reflected_XSS above, not a duplicate -- a JSON API response
+    # reflecting an unescaped <script> payload is real evidence of missing
+    # output sanitization, but is NOT itself confirmed DOM execution (a JSON
+    # response isn't parsed as HTML by the caller), unlike Reflected_XSS
+    # which requires the browser to have actually rendered/executed the
+    # payload. Previously unregistered here, which silently fell back to
+    # _DEFAULT_CVSS (score 0.0, CWE-000, "Informational finding") --
+    # confirmed in practice generating a PoC script/report page for this
+    # finding with a placeholder CWE and a 0.0 score next to a "LOW"
+    # severity label, an internally inconsistent read for a report meant to
+    # demonstrate rigor.
+    "XSS_JSON_Body_Reflection_Suggestive": {
+        "score": 2.0,
+        "severity": "Low",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
+        "cwe": "CWE-79",
+        "description": "A JSON API response reflects an injected script-tag payload verbatim, unescaped — "
+                       "not confirmed DOM execution on its own, but real evidence of missing output "
+                       "sanitization that becomes exploitable XSS if this value is later rendered "
+                       "elsewhere (e.g. a stored/second-order path) without escaping"
+    },
 
     # Access Control
     "IDOR": {
@@ -542,13 +565,49 @@ _DEFAULT_CVSS = {
 }
 
 
-def get_cvss(vuln_name: str) -> dict:
+# Representative score for each severity band -- used to correct the
+# static CVSS_DATABASE score when a module reports a DIFFERENT severity
+# for a specific instance than the table's single default. Several modules
+# log multiple distinct severities under the same vuln_name (e.g.
+# cors_checker.py's CORS_Misconfiguration is Critical/High/Medium depending
+# on the specific origin-validation flaw and whether credentials are
+# allowed; apex_collector_wrapper.py's Missing_Security_Header varies by
+# which header is missing) -- CVSS_DATABASE has room for only one static
+# score per name, so without this a finding's displayed severity label and
+# its CVSS score can silently disagree (confirmed: "MEDIUM (7.5)" -- 7.5 is
+# within the High band per the thresholds above, not Medium).
+_SEVERITY_BAND_SCORE = {
+    "critical": 9.5,
+    "high": 7.5,
+    "medium": 5.5,
+    "low": 2.0,
+    "info": 0.0,
+}
+
+
+def get_cvss(vuln_name: str, severity_override: str = None) -> dict:
     """
     Look up the CVSS data for a vulnerability name.
     Returns a dict with: score, severity, vector, cwe, description.
     Falls back to a default Info-level entry for unknown names.
+
+    severity_override: the ACTUAL severity this specific finding instance
+    was reported at (e.g. from log_poc_event's severity= argument), which
+    can legitimately differ from CVSS_DATABASE's single default entry for
+    this vuln_name -- see _SEVERITY_BAND_SCORE's docstring above. When
+    given and it disagrees with the table's severity, the score is
+    replaced with that band's representative value (and the severity label
+    with the override) so the two always stay consistent; the vector/cwe/
+    description (which describe the vulnerability class, not the specific
+    instance's severity) are left as the table's own values.
     """
-    return CVSS_DATABASE.get(vuln_name, _DEFAULT_CVSS).copy()
+    data = CVSS_DATABASE.get(vuln_name, _DEFAULT_CVSS).copy()
+    if severity_override and isinstance(severity_override, str):
+        override_key = severity_override.strip().lower()
+        if override_key in _SEVERITY_BAND_SCORE and override_key != data.get("severity", "").lower():
+            data["severity"] = severity_override.strip().capitalize()
+            data["score"] = _SEVERITY_BAND_SCORE[override_key]
+    return data
 
 
 def get_severity_label(vuln_name: str) -> str:

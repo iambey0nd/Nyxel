@@ -1,4 +1,5 @@
 import asyncio
+import os
 import uuid
 import concurrent.futures
 import contextvars
@@ -72,11 +73,55 @@ class DBASEngine:
         self.target = target
         self.config = config or {}
         self.poc_generator = POCGenerator()
-        self.report_manager = ReportManager()
+        self.report_manager = ReportManager(llm_validator=self._build_llm_validator())
         self.modules_to_run = []
-        
+
     def register_module(self, module_instance):
         self.modules_to_run.append(module_instance)
+
+    def _build_llm_validator(self):
+        """
+        Builds the optional AI second-opinion reviewer (core/llm_validator.py)
+        from --llm-validate/--llm-provider/--llm-api-key/--llm-model. Returns
+        None (feature off) unless explicitly requested and usable -- this
+        must never block a scan from completing just because AI validation
+        wasn't configured.
+        """
+        if not self.config.get("llm_validate"):
+            return None
+        from .llm_validator import LLMValidator
+
+        provider = (self.config.get("llm_provider") or "anthropic").lower()
+
+        if provider == "ollama":
+            model = self.config.get("llm_model") or "deepseek-r1:8b"
+            base_url = self.config.get("llm_base_url") or LLMValidator.OLLAMA_DEFAULT_BASE_URL
+            print(f"[*] AI Validation enabled -- findings will get an independent "
+                  f"LLM-reviewed verdict (local Ollama model: {model} @ {base_url}).")
+            return LLMValidator(provider="ollama", model=model, base_url=base_url)
+
+        if provider == "groq":
+            api_key = self.config.get("llm_api_key") or os.environ.get("GROQ_API_KEY")
+            if not api_key:
+                print("[!] --llm-validate requested (provider: groq) but no API key available "
+                      "(set GROQ_API_KEY or pass --llm-api-key -- get a free key, no credit "
+                      "card required, at console.groq.com) -- skipping AI validation.")
+                return None
+            model = self.config.get("llm_model") or "openai/gpt-oss-120b"
+            print(f"[*] AI Validation enabled -- findings will get an independent "
+                  f"LLM-reviewed verdict (Groq free-tier model: {model}).")
+            return LLMValidator(provider="groq", api_key=api_key, model=model)
+
+        api_key = self.config.get("llm_api_key") or os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            print("[!] --llm-validate requested (provider: anthropic) but no API key available "
+                  "(set ANTHROPIC_API_KEY or pass --llm-api-key, or use --llm-provider groq for "
+                  "a free hosted model, or --llm-provider ollama for a free local model) "
+                  "-- skipping AI validation.")
+            return None
+        model = self.config.get("llm_model") or "claude-sonnet-5"
+        print(f"[*] AI Validation enabled -- findings will get an independent LLM-reviewed verdict (model: {model}).")
+        return LLMValidator(provider="anthropic", api_key=api_key, model=model)
 
     async def _run_module_async(self, module, timeout=300):
         """
@@ -334,12 +379,71 @@ class DBASEngine:
                 except Exception:
                     spec_content = yaml.safe_load(raw_data)
                     
+                component_schemas = spec_content.get("components", {}).get("schemas", {})
+
+                def _resolve_schema(schema):
+                    """Follow a single-level $ref into components.schemas.
+                    These specs don't nest $ref chains beyond one hop in
+                    practice, so this stays simple rather than a general
+                    recursive resolver."""
+                    if not isinstance(schema, dict):
+                        return {}
+                    ref = schema.get("$ref", "")
+                    if ref.startswith("#/components/schemas/"):
+                        return component_schemas.get(ref.rsplit("/", 1)[-1], {})
+                    return schema
+
+                def _json_body_target(opt):
+                    """
+                    Extract a POST/PUT/PATCH endpoint's real request body shape
+                    from its OpenAPI requestBody -- an inline 'example' object
+                    (a realistic, valid request the spec author already wrote)
+                    plus which of its top-level fields are type:string (the
+                    safe injection targets; a schema-blind guess at field
+                    names/types is what the old parameters-only import left
+                    entirely invisible for JSON-bodied endpoints -- every
+                    injection module could only ever test query/path
+                    parameters, never a POST body's actual fields).
+                    Returns None if this operation has no JSON request body.
+                    """
+                    request_body = opt.get("requestBody")
+                    if not isinstance(request_body, dict):
+                        return None
+                    content = request_body.get("content", {}).get("application/json", {})
+                    example = content.get("example")
+                    if not isinstance(example, dict):
+                        return None
+                    resolved = _resolve_schema(content.get("schema", {}))
+                    properties = resolved.get("properties", {}) if isinstance(resolved, dict) else {}
+                    string_fields = [
+                        name for name, prop in properties.items()
+                        if isinstance(prop, dict) and prop.get("type") == "string" and name in example
+                    ]
+                    # ID-shaped numeric fields (userId, orderId, accountId,
+                    # ...) for IDOR's id-mutation test -- a bare type:string
+                    # check would miss these entirely, since a body's ID
+                    # field is at least as often type:integer/number as
+                    # string, and IDOR needs to know it's an ID (name-based),
+                    # not that it's injectable (type-based).
+                    id_name_re = re.compile(r"(^id$|id$|Id$|_id$)", re.IGNORECASE)
+                    numeric_id_fields = [
+                        name for name, prop in properties.items()
+                        if isinstance(prop, dict) and prop.get("type") in ("integer", "number")
+                        and name in example and isinstance(example[name], (int, float))
+                        and id_name_re.search(name)
+                    ]
+                    if not string_fields and not numeric_id_fields:
+                        return None
+                    return {"example": example, "string_fields": string_fields, "numeric_id_fields": numeric_id_fields}
+
                 paths = spec_content.get("paths", {})
                 for path, methods in paths.items():
                     from urllib.parse import urljoin
                     full_url = urljoin(self.target, path.lstrip("/"))
-                    
+
                     inputs = []
+                    json_body_target = None
+                    json_body_method = None
                     if isinstance(methods, dict):
                         for method, opt in methods.items():
                             if not isinstance(opt, dict):
@@ -350,14 +454,27 @@ class DBASEngine:
                                     p_name = p.get("name")
                                     p_in = p.get("in", "query")
                                     inputs.append({"name": p_name, "type": p_in})
-                                
-                    openapi_endpoints.append({
+                            if json_body_target is None and method.lower() in ("post", "put", "patch"):
+                                candidate = _json_body_target(opt)
+                                if candidate:
+                                    json_body_target = candidate
+                                    json_body_method = method.upper()
+
+                    endpoint_entry = {
                         "url": full_url,
                         "forms": [{"method": "POST", "inputs": inputs}] if any(m in ("post", "put", "patch") for m in methods) else [],
                         "loot": {"links": {"external": [], "internal": []}},
                         "openapi_imported": True
-                    })
-                print(f"[✓] Successfully imported {len(openapi_endpoints)} API endpoint(s) from OpenAPI specification.")
+                    }
+                    if json_body_target:
+                        endpoint_entry["json_body_method"] = json_body_method
+                        endpoint_entry["json_body_example"] = json_body_target["example"]
+                        endpoint_entry["json_body_string_fields"] = json_body_target["string_fields"]
+                        endpoint_entry["json_body_numeric_id_fields"] = json_body_target.get("numeric_id_fields", [])
+                    openapi_endpoints.append(endpoint_entry)
+                json_body_count = sum(1 for e in openapi_endpoints if e.get("json_body_example"))
+                print(f"[✓] Successfully imported {len(openapi_endpoints)} API endpoint(s) from OpenAPI specification "
+                      f"({json_body_count} with a schema-resolved JSON request body target).")
             except Exception as e:
                 print(f"[!] Error loading/parsing OpenAPI spec: {e}")
 

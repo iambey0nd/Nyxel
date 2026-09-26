@@ -2,7 +2,7 @@ import re
 import requests
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 
 # Field-name substrings that identify anti-CSRF tokens. These must be
@@ -148,6 +148,18 @@ def discover_forms(session: requests.Session, url: str, timeout: int = 10) -> li
         if not testable_fields:
             continue
 
+        # An absolute action="https://other-site.example/..." (a widget or
+        # third-party embed on an otherwise in-scope page — e.g. a GitHub
+        # reactions button) resolves via urljoin above to that OTHER host.
+        # Every caller of this helper submits real payload requests to
+        # `action`, so without this check a crawled page that merely embeds
+        # a third-party form causes DBAS to send live test traffic to a
+        # host nobody authorized scanning of. Scope is enforced here, once,
+        # for every module that calls discover_forms rather than in each
+        # one separately.
+        if urlparse(action).hostname != urlparse(url).hostname:
+            continue
+
         forms.append({
             "action": action,
             "method": method,
@@ -193,7 +205,61 @@ class BaseModule(ABC):
         Returns a dictionary containing the structured module output.
         """
         pass
-    
+
+    def discover_login_target(self, default_username_field: str = "username",
+                               default_password_field: str = "password") -> dict:
+        """
+        Scan the recon crawl (config["crawled_pages_list"]) for a page that
+        actually looks like a login surface -- one with a discovered <form>,
+        or a URL containing "login"/"signin". Shared by every module that
+        needs to attack a login page (Credential Stuffer, Dictionary Attack)
+        instead of each keeping its own copy of this scan, which is how the
+        same "no login page found -> silently attack the bare target URL
+        anyway" fallback bug ended up duplicated in two places.
+
+        Returns {"url", "username_field", "password_field", "found": bool}.
+        When `found` is False, `url` is still set to `self.target` for
+        callers that want it, but callers should treat this as "this
+        technique does not apply here" rather than firing requests at it --
+        a target with no discoverable login page/form at all (e.g. an
+        OAuth/SSO-only app with no traditional username+password endpoint)
+        is not a credential-stuffing/brute-force target, and mechanically
+        attacking its homepage anyway produces nothing but noise.
+        """
+        crawled_list = self.config.get("crawled_pages_list", [])
+        discovered_fields = self.config.get("discovered_fields", {})
+
+        target_login_url = self.target
+        found = False
+        for item in crawled_list:
+            if isinstance(item, dict):
+                forms = item.get("forms", [])
+                url = item.get("url", "")
+                # orchestrator.py's --openapi-spec import gives EVERY
+                # endpoint that declares a POST/PUT/PATCH method a synthetic
+                # forms:[{"method":"POST",...}] entry (see the
+                # "openapi_imported" marker it sets alongside it) -- that's
+                # a schema fact, not evidence of an actual HTML login form.
+                # Trusting it here picked literally the first POST-capable
+                # API endpoint in the list as "the login page" (confirmed:
+                # picked /api/a2a on a target with no login page at all),
+                # then fed it real credentials as if it were one. A
+                # synthetic forms entry only counts when the URL itself
+                # also looks login-shaped; a real crawled HTML form
+                # (openapi_imported not set) is still trusted on its own.
+                has_real_form_signal = forms and not item.get("openapi_imported")
+                if has_real_form_signal or "login" in url.lower() or "signin" in url.lower():
+                    target_login_url = url
+                    found = True
+                    break
+
+        return {
+            "url": target_login_url,
+            "username_field": discovered_fields.get("username_field") or self.config.get("username_field", default_username_field),
+            "password_field": discovered_fields.get("password_field") or self.config.get("password_field", default_password_field),
+            "found": found,
+        }
+
     def apply_waf_bypass(self, payload: str, bypass_type: str) -> str:
         """
         Encodes a payload to bypass simple WAF character filters.
@@ -280,7 +346,17 @@ class BaseModule(ABC):
                     cookies[k.strip()] = v.strip()
             if cookies:
                 requests.utils.add_dict_to_cookiejar(session.cookies, cookies)
-                
+
+        # 2b. Operator/enterprise API key, if supplied -- unlocks any route
+        # gated behind an app-level API key check (distinct from a browser
+        # session cookie or a JWT). Sent on every request this session
+        # makes, the same way session_cookie/jwt_token are applied globally
+        # rather than per-module.
+        api_key = self.config.get("api_key", "")
+        if api_key:
+            header_name = self.config.get("api_key_header", "X-WorldMonitor-Key")
+            session.headers[header_name] = api_key
+
         # 3. Configure Proxy if available
         proxies = self.config.get("proxies", [])
         if proxies:
@@ -295,6 +371,15 @@ class BaseModule(ABC):
             }
             
         # 4. Integrate Adaptive Throttling & WAF Back-off retries (optional)
+        # A global --no-waf-backoff override takes priority over whatever a
+        # given module requested -- for a target that's genuinely rate
+        # limiting (sending Retry-After: 60 on almost everything), honoring
+        # that fully across dozens of endpoints x many modules compounds
+        # into hours of pure sleeping. Useful for a fast pass where you
+        # accept some 429s going through unretried in exchange for the scan
+        # actually finishing in a reasonable time.
+        if self.config.get("disable_waf_backoff"):
+            apply_backoff = False
         if apply_backoff:
             original_request = session.request
 

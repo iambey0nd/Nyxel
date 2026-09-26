@@ -242,8 +242,22 @@ class POCGenerator:
             seen.add(dedup_key)
 
             # Retrieve CVSS data
+            # BUG FIX: get_cvss() takes severity_override specifically so a
+            # per-instance severity (e.g. cors_checker.py now reports a
+            # given CORS instance as "Medium" or "Low" depending on what it
+            # actually observed, not the vuln class's single table default)
+            # replaces the SCORE and label together, keeping them
+            # consistent. Calling get_cvss(name) with no override here meant
+            # only the `severity` label below ever picked up the override --
+            # `score`/`vector` stayed the static table default regardless.
+            # Confirmed in practice: a CORS_Misconfiguration instance
+            # correctly labeled "Medium" in the report still generated a PoC
+            # .sh/.py script (and therefore the PoC PDF, which quotes that
+            # script verbatim) printing "Severity: MEDIUM (CVSS 7.5)" --
+            # 7.5 is the table's High-band default, contradicting the label
+            # right next to it.
             severity_override = event.get("severity")
-            cvss_data = get_cvss(name)
+            cvss_data = get_cvss(name, severity_override=severity_override)
             severity = severity_override or cvss_data.get("severity", "Info")
             score = cvss_data.get("score", 0.0)
             vector = cvss_data.get("vector", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N")

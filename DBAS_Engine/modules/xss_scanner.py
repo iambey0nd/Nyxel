@@ -244,6 +244,63 @@ class XSSScannerModule(BaseModule):
 
         return findings
 
+    def _test_json_body_reflection(self, url, method, example_body, string_fields):
+        """
+        Schema-aware injection against a JSON-RPC-style POST/PUT/PATCH body
+        (see sqli_scanner.py's _test_json_body_injection for why this exists
+        at all -- this app's /api/*/v1/* RPC surface takes a typed JSON
+        object with no URL/form params for the rest of this module's tests
+        to ever find).
+
+        Deliberately NOT using _confirms_dom_execution's structural check
+        here: that confirms a browser would EXECUTE the payload in an HTML
+        response, which is the right bar for a page a browser renders
+        directly. A JSON API response is never parsed as HTML by the caller
+        that fetched it, so a canary reflected verbatim in a JSON body is
+        not itself a confirmed "this runs" the way it would be inside a
+        <script> tag -- it IS still real evidence the input isn't
+        sanitized before being echoed back, which becomes a genuine XSS if
+        that value is later rendered unescaped somewhere else (a stored/
+        second-order path this module has no visibility into). Reported at
+        the honest tier that supports: Suggestive, not Confirmed.
+        """
+        findings = []
+        for field in string_fields:
+            original_value = example_body.get(field, "")
+            if not isinstance(original_value, str):
+                continue
+            canary = _canary()
+            payload = f"<script>alert('{canary}')</script>"
+            test_body = dict(example_body)
+            test_body[field] = original_value + payload
+            try:
+                resp = self.session.request(method, url, json=test_body, timeout=self.req_timeout, verify=False)
+            except requests.RequestException:
+                continue
+            if payload in resp.text:
+                finding = {
+                    "type": "json_body_reflection_suggestive",
+                    "field": field, "payload": payload,
+                    "url": url, "method": method,
+                }
+                findings.append(finding)
+                req_data = {
+                    "url": url, "method": method,
+                    "headers": {"Content-Type": "application/json"},
+                    "data": test_body,
+                }
+                self.log_poc_event(
+                    "XSS_JSON_Body_Reflection_Suggestive", req_data,
+                    f"JSON body field '{field}' ({method} {url}) reflects an unescaped "
+                    f"<script> payload verbatim in the response — not itself confirmed "
+                    f"DOM execution (this is a JSON API response, not HTML the caller "
+                    f"renders), but real evidence of missing output sanitization that "
+                    f"becomes exploitable XSS if this value is later displayed elsewhere "
+                    f"unescaped (e.g. a stored/second-order path)",
+                    severity="Low"
+                )
+        return findings
+
     def _test_post_forms(self, url):
         """
         Test every <form> discovered on `url` for reflected XSS, submitting
@@ -362,6 +419,7 @@ class XSSScannerModule(BaseModule):
             "url_params": [],
             "post_forms": [],
             "stored_xss": [],
+            "json_body_reflection": [],
             "summary": "",
         }
 
@@ -372,12 +430,22 @@ class XSSScannerModule(BaseModule):
             sep = "&" if parsed_target.query else "?"
             urls_to_scan.append(self.target + sep + "test_xss=1")
 
+        # url -> {"method", "example", "string_fields"} for schema-discovered
+        # JSON-RPC POST/PUT/PATCH bodies -- see _test_json_body_reflection.
+        json_body_targets = {}
+
         crawled_list = self.config.get("crawled_pages_list", [])
         for page in crawled_list:
             if isinstance(page, dict):
                 url = page.get("url")
                 if url and url not in urls_to_scan:
                     urls_to_scan.append(url)
+                if url and page.get("json_body_example") and page.get("json_body_string_fields"):
+                    json_body_targets[url] = {
+                        "method": page.get("json_body_method", "POST"),
+                        "example": page["json_body_example"],
+                        "string_fields": page["json_body_string_fields"],
+                    }
 
         print(f"    [XSS Scanner] Derived {len(urls_to_scan)} endpoint(s) for XSS testing.")
 
@@ -387,11 +455,22 @@ class XSSScannerModule(BaseModule):
             # Test POST forms on this endpoint
             all_findings["post_forms"].extend(self._test_post_forms(url))
 
+            json_target = json_body_targets.get(url)
+            if json_target:
+                all_findings["json_body_reflection"].extend(self._test_json_body_reflection(
+                    url, json_target["method"], json_target["example"], json_target["string_fields"]
+                ))
+
+        if json_body_targets:
+            print(f"    [XSS Scanner] Tested {len(json_body_targets)} schema-discovered JSON request "
+                  f"body endpoint(s) (OpenAPI-derived, not URL/form params).")
+
         # Stored XSS needs the full page set at once (payload planted on one
         # page, checked for on all of them), so it runs as a separate pass.
         all_findings["stored_xss"].extend(self._test_stored_xss(urls_to_scan))
 
-        total = len(all_findings["url_params"]) + len(all_findings["post_forms"]) + len(all_findings["stored_xss"])
+        total = (len(all_findings["url_params"]) + len(all_findings["post_forms"]) +
+                 len(all_findings["stored_xss"]) + len(all_findings["json_body_reflection"]))
 
         if total > 0:
             all_findings["summary"] = f"Found {total} reflected XSS vulnerabilities"

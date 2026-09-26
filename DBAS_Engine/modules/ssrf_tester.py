@@ -215,6 +215,60 @@ class SSRFTesterModule(BaseModule):
                 break  # one confirmed hit per param is definitive
         return findings
 
+    def _test_json_body_ssrf(self, url, method, example_body, string_fields):
+        """
+        Schema-aware SSRF against a JSON-RPC-style POST/PUT/PATCH body (see
+        sqli_scanner.py's _test_json_body_injection for why this exists:
+        this app's /api/*/v1/* RPC surface takes a typed JSON object, not
+        URL/form params -- generic parameter guessing has no way to reach
+        it, however thorough).
+
+        Restricted to fields whose NAME actually looks SSRF-shaped
+        (SSRF_PARAM_NAMES), unlike SQLi/XSS's "any string field" approach --
+        injecting a cloud-metadata URL into a field like 'country' or
+        'query' only produces a garbage value the handler will just reject
+        or ignore; SSRF specifically needs the field to be used as a
+        server-side fetch target, which is a NAME-based question, not
+        something the schema's bare type:string tells you.
+        """
+        findings = []
+        candidate_fields = [
+            f for f in string_fields
+            if any(name in f.lower() for name in SSRF_PARAM_NAMES)
+        ]
+        for field in candidate_fields:
+            for service_name, payload_url, patterns in METADATA_PROBES:
+                test_body = dict(example_body)
+                test_body[field] = payload_url
+                try:
+                    resp = self.session.request(method, url, json=test_body, timeout=self.req_timeout, verify=False)
+                except requests.RequestException:
+                    continue
+                hit = self._check_metadata_reflection(
+                    resp.text, payload_url, expected_service=service_name, expected_patterns=patterns
+                )
+                if hit:
+                    service_matched, patterns_matched = hit
+                    finding = {
+                        "confidence": "confirmed", "field": field,
+                        "payload": payload_url, "service": service_matched,
+                        "matched_patterns": patterns_matched, "url": url, "method": method,
+                    }
+                    findings.append(finding)
+                    req_data = {
+                        "url": url, "method": method,
+                        "headers": {"Content-Type": "application/json"},
+                        "data": test_body,
+                    }
+                    self.log_poc_event(
+                        "SSRF_Confirmed", req_data,
+                        f"SSRF in JSON body field '{field}' ({method} {url}) — response reflected "
+                        f"{service_matched} metadata content (matched: {', '.join(patterns_matched)})",
+                        severity="Critical"
+                    )
+                    break
+        return findings
+
     def _test_param_suggestive(self, base_url, param_name, params):
         """Behavioral differential between a bogus external host and several
         internal targets. Explicitly labeled low-confidence."""
@@ -361,18 +415,34 @@ class SSRFTesterModule(BaseModule):
 
         all_findings = []
         urls_to_scan = [self.target]
+        json_body_targets = {}
         crawled_list = self.config.get("crawled_pages_list", [])
         for page in crawled_list:
             if isinstance(page, dict):
                 url = page.get("url")
                 if url and url not in urls_to_scan:
                     urls_to_scan.append(url)
+                if url and page.get("json_body_example") and page.get("json_body_string_fields"):
+                    json_body_targets[url] = {
+                        "method": page.get("json_body_method", "POST"),
+                        "example": page["json_body_example"],
+                        "string_fields": page["json_body_string_fields"],
+                    }
 
         print(f"    [SSRF Tester] Derived {len(urls_to_scan)} endpoint(s) for SSRF testing.")
 
         for url in urls_to_scan:
             all_findings.extend(self._test_url_params(url))
             all_findings.extend(self._test_forms(url))
+            json_target = json_body_targets.get(url)
+            if json_target:
+                all_findings.extend(self._test_json_body_ssrf(
+                    url, json_target["method"], json_target["example"], json_target["string_fields"]
+                ))
+
+        if json_body_targets:
+            print(f"    [SSRF Tester] Tested {len(json_body_targets)} schema-discovered JSON request "
+                  f"body endpoint(s) (OpenAPI-derived, not URL/form params).")
 
         confirmed = [f for f in all_findings if f["confidence"] == "confirmed"]
         suggestive = [f for f in all_findings if f["confidence"] == "suggestive"]

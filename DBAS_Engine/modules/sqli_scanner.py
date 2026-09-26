@@ -189,6 +189,70 @@ class SQLiScannerModule(BaseModule):
         except requests.RequestException:
             return "", 0, 0
 
+    def _test_json_body_injection(self, url, method, example_body, string_fields):
+        """
+        Schema-aware injection against a JSON-RPC-style POST/PUT/PATCH body.
+
+        Every other test in this module targets URL query parameters or
+        x-www-form-urlencoded form fields -- neither exists on a modern
+        JSON API endpoint (this app's own /api/*/v1/* RPC surface takes a
+        typed JSON object, discovered via its OpenAPI requestBody schema/
+        example rather than guessed). Without this, every such endpoint was
+        entirely invisible to SQLi testing regardless of how many were
+        discovered, no matter how thorough the URL-parameter tests were.
+
+        example_body is a REAL, schema-valid example object (from the
+        OpenAPI spec's requestBody.content.application/json.example) --
+        using it as the base means every field the target expects is
+        already present with a plausible value, so injecting into one
+        field at a time doesn't get the whole request rejected as
+        malformed before the payload ever reaches the handler.
+        string_fields restricts injection to fields the schema itself
+        declares as type:string -- mutating a number/boolean/array field
+        into a string would just fail validation, not test anything.
+        """
+        findings = []
+        try:
+            baseline_resp = self.session.request(method, url, json=example_body, timeout=self.req_timeout, verify=False)
+            baseline_text = baseline_resp.text
+        except requests.RequestException:
+            baseline_text = ""
+        baseline_db_type = self._detect_sql_error(baseline_text) if baseline_text else None
+
+        for field in string_fields:
+            original_value = example_body.get(field, "")
+            if not isinstance(original_value, str):
+                continue
+            for payload in ERROR_PAYLOADS:
+                test_body = dict(example_body)
+                test_body[field] = original_value + payload
+                try:
+                    resp = self.session.request(method, url, json=test_body, timeout=self.req_timeout, verify=False)
+                except requests.RequestException:
+                    continue
+                db_type = self._detect_sql_error(resp.text)
+                if db_type and db_type == baseline_db_type:
+                    continue
+                if db_type:
+                    finding = {
+                        "type": "error_based_json_body", "field": field,
+                        "payload": payload, "db_engine": db_type,
+                        "url": url, "method": method,
+                    }
+                    findings.append(finding)
+                    req_data = {
+                        "url": url, "method": method,
+                        "headers": {"Content-Type": "application/json"},
+                        "data": test_body,
+                    }
+                    self.log_poc_event(
+                        "SQL_Injection", req_data,
+                        f"Error-based SQLi in JSON body field '{field}' ({method} {url}) — {db_type} error detected",
+                        severity="Critical"
+                    )
+                    break
+        return findings
+
     def _test_error_based(self, base_url, params, baseline_text=""):
         """
         Test for error-based SQL injection.
@@ -616,6 +680,7 @@ class SQLiScannerModule(BaseModule):
             "time_based": [],
             "post_forms": [],
             "boolean_based_forms": [],
+            "json_body_injection": [],
             "summary": "",
         }
 
@@ -626,12 +691,22 @@ class SQLiScannerModule(BaseModule):
             sep = "&" if parsed_target.query else "?"
             urls_to_scan.append(self.target + sep + "test_id=1")
 
+        # url -> {"method", "example", "string_fields"} for schema-discovered
+        # JSON-RPC POST/PUT/PATCH bodies (see _test_json_body_injection).
+        json_body_targets = {}
+
         crawled_list = self.config.get("crawled_pages_list", [])
         for page in crawled_list:
             if isinstance(page, dict):
                 url = page.get("url")
                 if url and url not in urls_to_scan:
                     urls_to_scan.append(url)
+                if url and page.get("json_body_example") and page.get("json_body_string_fields"):
+                    json_body_targets[url] = {
+                        "method": page.get("json_body_method", "POST"),
+                        "example": page["json_body_example"],
+                        "string_fields": page["json_body_string_fields"],
+                    }
 
         print(f"    [SQLi Scanner] Derived {len(urls_to_scan)} endpoint(s) for SQLi testing.")
         
@@ -663,9 +738,19 @@ class SQLiScannerModule(BaseModule):
             all_findings["post_forms"].extend(self._test_post_forms(url))
             all_findings["boolean_based_forms"].extend(self._test_boolean_based_forms(url))
 
+            json_target = json_body_targets.get(url)
+            if json_target:
+                all_findings["json_body_injection"].extend(self._test_json_body_injection(
+                    url, json_target["method"], json_target["example"], json_target["string_fields"]
+                ))
+
+        if json_body_targets:
+            print(f"    [SQLi Scanner] Tested {len(json_body_targets)} schema-discovered JSON request "
+                  f"body endpoint(s) (OpenAPI-derived, not URL/form params).")
+
         total = (len(all_findings["error_based"]) + len(all_findings["boolean_based"]) +
                  len(all_findings["time_based"]) + len(all_findings["post_forms"]) +
-                 len(all_findings["boolean_based_forms"]))
+                 len(all_findings["boolean_based_forms"]) + len(all_findings["json_body_injection"]))
 
         if total > 0:
             all_findings["summary"] = f"Found {total} potential SQL injection vulnerabilities"

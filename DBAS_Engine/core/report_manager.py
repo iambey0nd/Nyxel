@@ -563,17 +563,43 @@ class ReportManager:
     Consolidates data from all run modules into Executive and Technical Reports.
     """
 
-    def __init__(self, output_dir="reports"):
+    def __init__(self, output_dir="reports", llm_validator=None):
         self.output_dir = output_dir
         if not os.path.exists(self.output_dir):
             os.makedirs(self.output_dir)
+        # Optional LLMValidator instance (core/llm_validator.py). When set,
+        # _compile_executive_summary() gets one AI-reviewed verdict per
+        # GROUPED finding (not per raw occurrence -- a run with 236 instances
+        # of the same CORS misconfiguration gets 1 AI call for that finding,
+        # not 236). Cached by group key so the 5 different report formats
+        # generated from the same scan (json/html/pdf/poc/remediation) all
+        # show the identical verdict instead of 5 independent, possibly
+        # inconsistent, API calls.
+        self.llm_validator = llm_validator
+        self._llm_validation_cache = {}
 
     def _compile_executive_summary(self, all_pocs, target=None):
-        """Aggregate PoCs to build severity counts and risk rating."""
-        counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-        total = 0
+        """Aggregate PoCs to build severity counts and risk rating.
 
-        flat_findings = []
+        Groups PoC events sharing the same (vulnerability name, module,
+        severity) into ONE finding instead of one per occurrence. Without
+        this, the same root cause detected on every endpoint of a
+        multi-page crawl (a site-wide CORS/header misconfiguration being
+        the clearest real example: 110 near-identical full-page entries,
+        one per endpoint, in a report generated before this fix) produces
+        a report that looks padded/repetitive rather than the single
+        systemic issue it actually is -- not how a real pentest report
+        presents "same finding, many affected assets." Full per-instance
+        evidence is NOT lost: every individual PoC event is still present
+        verbatim in the JSON report's separate "proof_of_concepts" section;
+        only the executive-summary counts and the detailed-findings/PDF
+        presentation are grouped.
+        """
+        counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+
+        # (vuln_name, module, severity) -> finding dict, built incrementally
+        grouped = {}
+        group_order = []
 
         for mod_name, pocs in all_pocs.items():
             for poc in pocs:
@@ -595,21 +621,74 @@ class ReportManager:
                 sev_key = severity.lower() if isinstance(severity, str) else "info"
                 if sev_key not in counts:
                     sev_key = "info"
-                counts[sev_key] += 1
-                total += 1
 
-                cvss_data = get_cvss(vuln_name)
-                rem_data = get_remediation(vuln_name, target)
-                compliance_data = get_compliance_mappings(cvss_data.get("cwe"))
-                flat_findings.append({
-                    "name": vuln_name,
-                    "module": mod_name,
-                    "metric": poc.get("metric"),
-                    "severity": severity,
-                    "cvss": cvss_data,
-                    "remediation": rem_data,
-                    "compliance": compliance_data,
-                })
+                group_key = (vuln_name, mod_name, sev_key)
+                if group_key not in grouped:
+                    cvss_data = get_cvss(vuln_name, severity_override=severity)
+                    rem_data = get_remediation(vuln_name, target)
+                    compliance_data = get_compliance_mappings(cvss_data.get("cwe"))
+                    grouped[group_key] = {
+                        "name": vuln_name,
+                        "module": mod_name,
+                        "severity": severity,
+                        "cvss": cvss_data,
+                        "remediation": rem_data,
+                        "compliance": compliance_data,
+                        "instances": [],
+                    }
+                    group_order.append(group_key)
+                    counts[sev_key] += 1
+
+                grouped[group_key]["instances"].append(poc.get("metric"))
+                if "representative_url" not in grouped[group_key]:
+                    # The specific endpoint THIS finding was observed on --
+                    # not the overall scan target. Every finding's "Audited
+                    # Target Endpoint" / "Affected Target" field previously
+                    # showed the bare scan target (e.g. http://host:3000)
+                    # for every single finding regardless of which actual
+                    # endpoint (e.g. /api/analytics-health) it came from,
+                    # even though the real per-instance URL was sitting
+                    # right here in request_data all along.
+                    instance_url = (poc.get("request_data") or {}).get("url")
+                    if instance_url:
+                        grouped[group_key]["representative_url"] = instance_url
+                        grouped[group_key]["representative_request_data"] = poc.get("request_data")
+
+        # Build the single representative "metric" text each finding shows:
+        # the first instance's own evidence, plus an affected-count/sample
+        # note when there's more than one so the report still communicates
+        # blast radius without repeating a full page per occurrence.
+        flat_findings = []
+        for group_key in group_order:
+            g = grouped[group_key]
+            instances = g.pop("instances")
+            metric = instances[0] if instances else ""
+            representative_request = g.pop("representative_request_data", None)
+
+            if self.llm_validator is not None:
+                if group_key not in self._llm_validation_cache:
+                    self._llm_validation_cache[group_key] = self.llm_validator.validate(
+                        name=g["name"],
+                        request_data=representative_request,
+                        metric=metric,
+                        severity=g["severity"],
+                    )
+                g["ai_validation"] = self._llm_validation_cache[group_key]
+
+            if len(instances) > 1:
+                sample = instances[1:6]
+                sample_text = " | ".join(str(s) for s in sample)
+                more = len(instances) - 1 - len(sample)
+                metric = (
+                    f"{metric}\n\nThis same finding was observed on {len(instances)} occurrence(s) total. "
+                    f"Additional occurrence(s): {sample_text}"
+                    + (f", and {more} more (see the JSON report's proof_of_concepts for the full list)." if more > 0 else ".")
+                )
+            g["metric"] = metric
+            g["affected_count"] = len(instances)
+            flat_findings.append(g)
+
+        total = len(flat_findings)
 
         # Sort findings by score descending
         flat_findings.sort(key=lambda x: x["cvss"]["score"], reverse=True)
@@ -655,12 +734,15 @@ class ReportManager:
                 "module": f["module"],
                 "metric": f["metric"],
                 "severity": f["severity"],
+                "affected_count": f.get("affected_count", 1),
+                "representative_url": f.get("representative_url", target),
                 "cvss_score": f["cvss"]["score"],
                 "cvss_vector": f["cvss"]["vector"],
                 "cwe": f["cvss"].get("cwe", ""),
                 "description": f["cvss"]["description"],
                 "remediation": f["remediation"],
                 "compliance": f.get("compliance", {}),
+                "ai_validation": f.get("ai_validation"),
             })
 
         report_data = {
@@ -1096,15 +1178,18 @@ class ReportManager:
                 cwe = f["cvss"].get("cwe", "N/A")
                 description = f["cvss"]["description"]
 
+                affected_count = f.get("affected_count", 1)
                 details_data = [
                     [Paragraph("<b>Severity / CVSS:</b>", style_meta_label),
                      Paragraph(f"{_pdf_safe(f['severity'].upper())} ({cvss_score}) — <i>{_pdf_safe(cvss_vector)}</i>", style_meta_val)],
                     [Paragraph("<b>CWE Classification:</b>", style_meta_label),
                      Paragraph(_pdf_safe(cwe), style_meta_val)],
                     [Paragraph("<b>Audited Target Endpoint:</b>", style_meta_label),
-                     Paragraph(_pdf_safe(target), style_meta_val)],
+                     Paragraph(_pdf_safe(f.get("representative_url") or target), style_meta_val)],
                     [Paragraph("<b>Detection Module:</b>", style_meta_label),
-                     Paragraph(_pdf_safe(f["module"]), style_meta_val)]
+                     Paragraph(_pdf_safe(f["module"]), style_meta_val)],
+                    [Paragraph("<b>Affected Occurrences:</b>", style_meta_label),
+                     Paragraph(str(affected_count), style_meta_val)]
                 ]
                 
                 t_details = Table(details_data, colWidths=[1.8*inch, 4.7*inch])
@@ -1119,8 +1204,20 @@ class ReportManager:
                 f_elements.append(Spacer(1, 8))
                 
                 # Description
+                # BUG FIX: rendered raw, unlike every other dynamic text
+                # field in this function (metric/remediation steps all go
+                # through _pdf_safe). description ordinarily comes from the
+                # static CVSS_DATABASE table, not attacker-controlled scan
+                # data, so this isn't an injection risk in practice today --
+                # but it crashed PDF generation outright the moment a
+                # description contained a literal '<' (confirmed: adding a
+                # new CVSS_DATABASE entry whose description mentioned
+                # "<script>" as plain text made reportlab's markup parser
+                # choke on it as an unclosed tag, taking down the whole
+                # report). Escaping it costs nothing for the normal case and
+                # removes this whole class of bug.
                 f_elements.append(Paragraph("<b>Vulnerability Description:</b>", style_meta_label))
-                f_elements.append(Paragraph(description, style_body))
+                f_elements.append(Paragraph(_pdf_safe(description), style_body))
                 f_elements.append(Spacer(1, 5))
                 
                 # Evidence
@@ -1133,6 +1230,18 @@ class ReportManager:
                 f_elements.append(Paragraph("<b>Exploitation / Observed Details:</b>", style_meta_label))
                 f_elements.append(Paragraph(_pdf_safe(f["metric"]), style_body))
                 f_elements.append(Spacer(1, 5))
+
+                # AI Validation -- an independent LLM-reviewed verdict on this
+                # finding's evidence, only present when --llm-validate was
+                # used for this scan (see core/llm_validator.py).
+                ai = f.get("ai_validation")
+                if ai:
+                    f_elements.append(Paragraph("<b>AI Validation:</b>", style_meta_label))
+                    ai_text = f"<b>{_pdf_safe(ai.get('verdict', 'UNCERTAIN'))}</b> — {_pdf_safe(ai.get('reasoning', ''))}"
+                    if ai.get("next_step"):
+                        ai_text += f"<br/><i>Suggested next step: {_pdf_safe(ai['next_step'])}</i>"
+                    f_elements.append(Paragraph(ai_text, style_body))
+                    f_elements.append(Spacer(1, 5))
 
                 # Remediation
                 f_elements.append(Paragraph("<b>Remediation Guidance:</b>", style_meta_label))
@@ -1437,7 +1546,7 @@ class ReportManager:
                 [Paragraph("<b>Vulnerability Name:</b>", style_meta_label), Paragraph(_pdf_safe(vuln_name.replace('_', ' ')), style_meta_val)],
                 [Paragraph("<b>Severity / CVSS Score:</b>", style_meta_label), Paragraph(f"{_pdf_safe(severity)} (CVSS {score})", style_meta_val)],
                 [Paragraph("<b>CWE Classification:</b>", style_meta_label), Paragraph(_pdf_safe(cwe or "N/A"), style_meta_val)],
-                [Paragraph("<b>Affected Target:</b>", style_meta_label), Paragraph(_pdf_safe(target), style_meta_val)],
+                [Paragraph("<b>Affected Target:</b>", style_meta_label), Paragraph(_pdf_safe(f.get("representative_url") or target), style_meta_val)],
                 [Paragraph("<b>Status:</b>", style_meta_label), Paragraph("Successfully Reproduced", style_meta_val)],
             ]
             t_info = Table(info_data, colWidths=[2.0*inch, 4.5*inch])
@@ -1452,8 +1561,12 @@ class ReportManager:
             story.append(Spacer(1, 10))
 
             # ─── 4. VULNERABILITY DESCRIPTION ───
+            # BUG FIX: same unescaped-description crash as generate_pdf_report
+            # (see its comment) -- a CVSS_DATABASE description containing a
+            # literal '<' takes down the whole PoC report, not just the main
+            # one, since both read the same f["cvss"]["description"].
             story.append(Paragraph("4. Vulnerability Description", style_h1))
-            story.append(Paragraph(desc, style_body))
+            story.append(Paragraph(_pdf_safe(desc), style_body))
             story.append(Spacer(1, 10))
 
             # ─── 5. TEST ENVIRONMENT & SCOPE ───
@@ -1474,12 +1587,27 @@ class ReportManager:
             # ─── 6. PROOF OF CONCEPT ───
             story.append(Paragraph("6. Proof of Concept Steps", style_h1))
             
-            # Format steps dynamically based on finding
+            # BUG FIX: Steps 1/2/4 previously used fixed wording written for
+            # one specific finding shape (credential/injection testing --
+            # "breach files", "signature reflection or session
+            # authentication bypass", "capture cookie headers") but were
+            # printed for EVERY finding regardless of module. For a CORS,
+            # Bot Evaluator, or Rate Limit finding (none of which inject a
+            # payload, check credentials, or involve session auth at all)
+            # this read as inaccurate boilerplate rather than a real
+            # description of what was tested -- confirmed in practice: the
+            # generated Playwright Headless Bypass and CORS Misconfiguration
+            # PoC pages both claimed testing "matching breach files" and
+            # verification "confirming signature reflection or session
+            # authentication bypass," neither of which happened. Reworded to
+            # describe what genuinely happens for every module (baseline
+            # comparison, a crafted request, its recorded evidence) without
+            # asserting a specific mechanism that may not apply.
             story.append(Paragraph("<b>Step 1: Initial State</b>", style_h2))
-            story.append(Paragraph("The target service is running and accessible. DBAS initiates baseline health-check requests to capture cookie headers.", style_body))
-            
+            story.append(Paragraph("The target service is running and accessible. DBAS establishes a baseline request/response for this endpoint before sending any crafted test input, per this module's own baseline-differential detection logic.", style_body))
+
             story.append(Paragraph("<b>Step 2: Testing Action</b>", style_h2))
-            story.append(Paragraph(f"DBAS triggers the <b>{_pdf_safe(mod_name)}</b>, injecting custom test payloads matching breach files or syntax checks.", style_body))
+            story.append(Paragraph(f"DBAS triggers the <b>{_pdf_safe(mod_name)}</b> module, which sends the crafted request shown in the evidence below to the target endpoint.", style_body))
 
             story.append(Paragraph("<b>Step 3: Vulnerable Behavior</b>", style_h2))
             # BUG FIX: 'metric' is scan evidence and can contain the target's
@@ -1487,9 +1615,9 @@ class ReportManager:
             # _pdf_safe() — unescaped this silently drops the proof text or
             # crashes PDF generation outright.
             story.append(Paragraph(f"The server processes the payload and returns the following observed behavior: <i>{_pdf_safe(metric)}</i>.", style_body))
-            
+
             story.append(Paragraph("<b>Step 4: Verification</b>", style_h2))
-            story.append(Paragraph("The output is validated by confirming signature reflection or session authentication bypass.", style_body))
+            story.append(Paragraph("The response above is compared against this module's baseline/differential check (Step 1) and its detection criteria for this vulnerability class before being confirmed and included in this report.", style_body))
             story.append(Spacer(1, 10))
 
             # ─── 7. EVIDENCE ───
@@ -1713,13 +1841,20 @@ class ReportManager:
             cwe = f.get('cvss', {}).get('cwe', 'CWE-200') if isinstance(f.get('cvss'), dict) else 'CWE-200'
             effort = "1-2 Days" if sev in ['Critical', 'High'] else "2-4 Hours"
             
-            # BUG FIX: name/metric/cwe are scan/finding data (metric in
-            # particular is raw evidence, which can contain the target's
-            # reflected response) — see _pdf_safe().
+            # BUG FIX: this column is headed "Affected Endpoint" but was
+            # filling it with `metric` -- the raw evidence text, not an
+            # endpoint. For a grouped finding with many occurrences, metric
+            # is the multi-paragraph "This same finding was observed on N
+            # occurrence(s)... Additional occurrence(s): ..." dump (see
+            # _compile_executive_summary), turning a one-line table cell
+            # meant to say which URL to go fix into a wall of text -- exactly
+            # what representative_url (the same field the main PDF report
+            # already uses for its "Audited Target Endpoint" row) exists to
+            # avoid. name/cwe are still scan/finding data -- see _pdf_safe().
             matrix_data.append([
                 Paragraph(prio, style_tbl_cell),
                 Paragraph(_pdf_safe(f.get('name', 'Vulnerability')), style_tbl_cell),
-                Paragraph(_pdf_safe(f.get('metric', 'Target URL')), style_tbl_code),
+                Paragraph(_pdf_safe(f.get('representative_url') or target), style_tbl_code),
                 Paragraph(_pdf_safe(cwe), style_tbl_cell),
                 Paragraph(effort, style_tbl_cell)
             ])
@@ -1762,7 +1897,12 @@ class ReportManager:
                 # escape the dynamic parts only, leaving our own literal
                 # <b>/&nbsp;/&bull; markup untouched, per _pdf_safe().
                 f_elements.append(Paragraph(f"<b>{idx}. [{_pdf_safe(sev.upper())}] {_pdf_safe(f.get('name', 'Finding'))}</b>", ParagraphStyle('FHead', parent=style_h1, textColor=color)))
-                f_elements.append(Paragraph(f"<b>Endpoint:</b> <font face='Courier'>{_pdf_safe(f.get('metric', '—'))}</font>", style_body))
+                # BUG FIX: same "Endpoint" mislabeled with raw evidence text
+                # bug as the Prioritized Fix Matrix above (see that comment)
+                # -- this section printed "Endpoint: Evasion Rating: Perfect"
+                # and "Endpoint: Static Access-Control-Allow-Origin value
+                # does not match..." instead of an actual endpoint.
+                f_elements.append(Paragraph(f"<b>Endpoint:</b> <font face='Courier'>{_pdf_safe(f.get('representative_url') or target)}</font>", style_body))
 
                 rem = f.get('remediation', {})
                 if isinstance(rem, dict):
