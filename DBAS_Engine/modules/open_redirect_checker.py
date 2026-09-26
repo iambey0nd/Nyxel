@@ -33,7 +33,8 @@ REDIRECT_PARAMS = [
     "callback", "callback_url",
 ]
 
-# External URLs to test redirection to
+# External URLs to test redirection to. Target-independent -- doesn't need
+# the real domain to be meaningful.
 EXTERNAL_TARGETS = [
     "https://evil.com",
     "//evil.com",
@@ -44,8 +45,25 @@ EXTERNAL_TARGETS = [
     "https://evil.com%00.legitimate.com",
     "https://evil.com?.legitimate.com",
     "https://evil.com#.legitimate.com",
-    "https://evil.com@legitimate.com",
 ]
+
+
+def _userinfo_bypass_target(target_domain: str) -> str:
+    """
+    The classic userinfo-bypass payload needs the REAL target's own domain
+    embedded as decoy userinfo, with evil.com as the actual host --
+    `https://<real-domain>@evil.com` fools a naive validator that merely
+    checks "does this URL contain/start with our domain" (it does, as the
+    userinfo segment) while a real browser navigates to evil.com, the part
+    after `@`. A previous fixed literal ("https://evil.com@legitimate.com")
+    had this backwards: BEFORE `@` is userinfo, AFTER is the real host, so
+    that payload's actual navigation target was legitimate.com, not
+    evil.com -- it tested nothing, and matching "evil.com" as a substring
+    in the Location header still let it slip through as an inaccurate
+    finding (flagged as "redirects to evil.com" when the real destination
+    wasn't evil.com at all).
+    """
+    return f"https://{target_domain}@evil.com" if target_domain else "https://evil.com"
 
 
 class OpenRedirectCheckerModule(BaseModule):
@@ -95,7 +113,8 @@ class OpenRedirectCheckerModule(BaseModule):
         findings = []
         target_domain = urlparse(base_url).hostname
 
-        for external_url in EXTERNAL_TARGETS:
+        targets_to_try = list(EXTERNAL_TARGETS) + [_userinfo_bypass_target(target_domain)]
+        for external_url in targets_to_try:
             test_params = params.copy()
             test_params[param_name] = [external_url]
 

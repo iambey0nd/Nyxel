@@ -128,6 +128,16 @@ class FileUploadTesterModule(BaseModule):
                 continue
             action_attr = form_tag.get("action") or ""
             action = urljoin(url, action_attr) if action_attr else url
+            # Same scope guard as base.py's discover_forms(): an absolute
+            # action="https://third-party.example/upload" (a widget/embed
+            # on an otherwise in-scope page) resolves to that OTHER host.
+            # This is a SEPARATE form-discovery pass from discover_forms()
+            # (file-input handling needs multipart, which that shared
+            # helper doesn't do) and did not inherit that fix -- meaning an
+            # embedded third-party upload widget would get sent a REAL
+            # multipart file upload, not just a probe parameter.
+            if urlparse(action).hostname != urlparse(url).hostname:
+                continue
             method = (form_tag.get("method") or "POST").strip().upper()
             if method != "POST":
                 method = "POST"  # file uploads are POST in practice regardless of a stray GET markup bug

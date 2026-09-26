@@ -85,16 +85,28 @@ class PrivilegeEscalationTesterModule(BaseModule):
 
         return candidates
 
-    def _get_baseline(self, base_url):
+    def _get_baseline(self, probe_url):
         """A definitely-nonexistent path, so a soft-404 catch-all page
         (same pattern as active_fuzzer.py's soft_404_body) doesn't get
         misread as a real 200-OK admin page."""
-        probe_url = urljoin(base_url, f"/{uuid.uuid4().hex}")
         try:
             resp = requests.get(probe_url, timeout=self.req_timeout, verify=False, allow_redirects=False)
             return resp.status_code, len(resp.text)
         except requests.RequestException:
             return None, 0
+
+    def _baseline_for(self, url, base_url, html_baseline, api_baseline):
+        """
+        An API route's generic 404/error shape (a short JSON body) can look
+        nothing like an HTML root's soft-404 page -- comparing every
+        candidate against one global HTML baseline risks misreading a
+        genuine but differently-shaped error response (e.g. a 40-byte
+        {"error":"forbidden"} JSON body) as "real access" purely because it
+        differs from an unrelated baseline. Route /api/ candidates against
+        an /api/<random> baseline instead, so the comparison is apples to
+        apples.
+        """
+        return api_baseline if "/api/" in url.lower() else html_baseline
 
     def _looks_like_real_access(self, resp, baseline_status, baseline_len):
         if resp.status_code not in (200, 204):
@@ -111,7 +123,8 @@ class PrivilegeEscalationTesterModule(BaseModule):
         findings = []
         parsed = urlparse(self.target)
         base_url = f"{parsed.scheme}://{parsed.netloc}/"
-        baseline_status, baseline_len = self._get_baseline(base_url)
+        html_baseline = self._get_baseline(urljoin(base_url, f"/{uuid.uuid4().hex}"))
+        api_baseline = self._get_baseline(urljoin(base_url, f"/api/{uuid.uuid4().hex}"))
 
         candidates = self._candidate_urls()
         print(f"    [Privilege Escalation Tester] Testing {len(candidates)} candidate path(s).")
@@ -119,6 +132,7 @@ class PrivilegeEscalationTesterModule(BaseModule):
         has_session = bool(self.config.get("session_cookie") or self.config.get("jwt_token"))
 
         for url in candidates:
+            baseline_status, baseline_len = self._baseline_for(url, base_url, html_baseline, api_baseline)
             # 1. Unauthenticated -- CONFIRMED tier if this alone gets in.
             try:
                 anon_resp = requests.get(url, timeout=self.req_timeout, verify=False, allow_redirects=False)

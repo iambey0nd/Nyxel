@@ -1,0 +1,18 @@
+DBAS Engine — Future Improvements
+==================================
+
+SCA Scanner (modules/sca_scanner.py)
+-------------------------------------
+- Lockfile resolution currently only covers npm's package-lock.json. Add the
+  same "resolve the actually-installed version instead of the manifest's
+  declared range" treatment for:
+    - yarn.lock (Yarn classic + Berry)
+    - pnpm-lock.yaml
+    - poetry.lock / Pipfile.lock (Python)
+    - go.sum (Go — go.mod usually already pins exact versions, but go.sum
+      is the authoritative resolved-version source when it doesn't)
+  Without this, a project using one of these instead of package-lock.json
+  still gets checked against the manifest's declared range minimum, not
+  what's actually installed — the same accuracy gap that was fixed for npm
+  (confirmed empirically: 28% of this project's own direct npm deps had a
+  manifest range version that differed from the lockfile-resolved version).

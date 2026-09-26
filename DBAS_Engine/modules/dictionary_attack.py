@@ -98,6 +98,20 @@ DETECTION_PATTERNS = [
     'please solve the puzzle', 'press and hold'
 ]
 
+# A dictionary attack tries MANY passwords against ONE account -- exactly
+# the scenario an account-lockout defense exists to stop. Recognizing it
+# engaged is a materially different, more useful result than one more
+# generic FAILED, and a reason to stop rather than keep grinding a
+# ~9999-word wordlist against an account that's already locked (each
+# Selenium attempt costs ~10-15s, so continuing here is expensive, not
+# just noisy).
+LOCKOUT_KW = [
+    'account locked', 'account is locked', 'account has been locked',
+    'temporarily locked', 'temporarily blocked', 'account suspended',
+    'too many attempts', 'too many failed attempts', 'try again later',
+    'locked out', 'account disabled', 'exceeded the maximum',
+]
+
 
 # ── Selenium tester ───────────────────────────────────────────────────────────
 
@@ -118,6 +132,11 @@ class PasswordTester:
         self.attempts_log  = []  # Store (password, status)
         self.driver        = None
         self.start_time    = datetime.now()
+        # Set by _check_for_interventions()/_check_for_lockout() when the
+        # target's own defenses engage -- run() checks this after each
+        # attempt to stop early instead of grinding the rest of the
+        # wordlist against a wall that's already up.
+        self.halt_reason   = None
 
     def _start_driver(self):
         opts = Options()
@@ -265,6 +284,19 @@ class PasswordTester:
 
         return False
 
+    def _check_for_lockout(self):
+        """Whole-page scan for an explicit account-lockout message. Sets
+        self.halt_reason so run() stops the wordlist instead of continuing
+        to grind an account that's already locked."""
+        src = self.driver.page_source.lower()
+        for kw in LOCKOUT_KW:
+            if kw in src:
+                log(f"Account lockout message detected: \"{kw}\" -- stopping rather than "
+                    f"continuing against a locked account.", "WARN")
+                self.halt_reason = "LOCKED_OUT"
+                return True
+        return False
+
     def _check_for_interventions(self):
         """Detect actual CAPTCHA or MFA screens with higher precision to avoid false positives."""
         src = self.driver.page_source.lower()
@@ -300,6 +332,13 @@ class PasswordTester:
                 # and let the caller decide (e.g. surface it as a finding:
                 # "target enforces a CAPTCHA/challenge under brute-force").
                 log("HEADLESS MODE: Challenge cannot be solved manually. Skipping wait and failing this attempt.", "ERROR")
+                # This is a site-wide gate, not a per-password outcome --
+                # every remaining password would just hit the same wall.
+                # Previously this returned False with no further effect:
+                # the caller never checked it, so the full wordlist ground
+                # on regardless, re-triggering (and re-logging as ordinary
+                # FAILED) the same CAPTCHA on every subsequent attempt.
+                self.halt_reason = "CAPTCHA_BLOCKED"
                 return False
 
             # Wait for user to solve it
@@ -399,7 +438,9 @@ class PasswordTester:
             )
             
             self._check_for_interventions()
-            
+            if self.halt_reason:
+                return False
+
         except Exception:
             return False
 
@@ -455,6 +496,11 @@ class PasswordTester:
         
         # Final check for post-login MFA/CAPTCHA
         self._check_for_interventions()
+        if self.halt_reason:
+            return False
+        self._check_for_lockout()
+        if self.halt_reason:
+            return False
 
         return self._is_success(before_url)
 
@@ -469,6 +515,12 @@ class PasswordTester:
         os.makedirs(reports_dir, exist_ok=True)
         filename = os.path.join(reports_dir, f"dictionary_attack_report_{timestamp}.txt")
 
+        # Not redacting the discovered password here -- consistent with the
+        # rest of DBAS's reporting (the JSON/PDF PoC reports also retain the
+        # real payload for every module, by design: a PoC needs the actual
+        # reproducible value). What genuinely needs hardening is that this
+        # file, unlike those, was left world/group-readable on disk with no
+        # encryption or access control -- lock it to owner-only.
         with open(filename, "w", encoding="utf-8") as f:
             f.write("="*70 + "\n")
             f.write(f"PASSWORD TESTING REPORT - {now.strftime('%Y-%m-%d %H:%M:%S')}\n")
@@ -487,7 +539,12 @@ class PasswordTester:
             
             f.write("\n" + "="*70 + "\n")
             f.write("END OF REPORT\n")
-            
+
+        try:
+            os.chmod(filename, 0o600)
+        except OSError:
+            pass
+
         return filename
 
     def run(self):
@@ -509,10 +566,22 @@ class PasswordTester:
                     result = True
                     final_status = f"SUCCESS (Password: {pw})"
                     break
+                elif self.halt_reason:
+                    # The target's own defenses engaged -- a materially
+                    # different, more useful result than a plain wrong
+                    # password, and reason to stop rather than grind the
+                    # rest of the wordlist against a wall that's already up.
+                    print(f" ! {self.halt_reason}")
+                    self.attempts_log.append((pw, self.halt_reason))
+                    if self.halt_reason == "LOCKED_OUT":
+                        final_status = f"STOPPED (account locked out after {i} attempt(s))"
+                    else:
+                        final_status = f"STOPPED ({self.halt_reason} after {i} attempt(s))"
+                    break
                 else:
                     print(" ✗ Failed")
                     self.attempts_log.append((pw, "FAILED"))
-                
+
                 jitter_sleep(self.delay)
         
         except KeyboardInterrupt:

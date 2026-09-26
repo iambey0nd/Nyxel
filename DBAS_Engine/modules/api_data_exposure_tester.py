@@ -138,11 +138,20 @@ class APIDataExposureTesterModule(BaseModule):
                 severity="Medium",
             )
 
-    def _probe_mass_assignment(self, action, base_data):
+    def _probe_mass_assignment(self, action, base_data, use_json=True):
         """Submits base_data plus one extra privileged-looking field at a
         time to `action`, and flags any field the response reflects back
         with the exact injected value -- proof the backend accepted and
-        processed it, not just that the request didn't error."""
+        processed it, not just that the request didn't error.
+
+        use_json controls the request body encoding: a real server-rendered
+        HTML <form> almost never accepts a JSON body (it expects
+        application/x-www-form-urlencoded, what a browser actually submits),
+        so always sending json=payload here would make Path 1's probe below
+        silently ineffective against most traditional forms -- the server
+        can't even parse the body, which looks identical to "field not
+        accepted" but has nothing to do with mass-assignment defenses.
+        """
         for field_name, injected_value, label in MASS_ASSIGNMENT_FIELDS:
             dedup_key = (action, field_name)
             if dedup_key in self._flagged_mass_assignment:
@@ -151,7 +160,10 @@ class APIDataExposureTesterModule(BaseModule):
             payload = dict(base_data)
             payload[field_name] = injected_value
             try:
-                resp = self.session.post(action, json=payload, timeout=self.req_timeout, verify=False)
+                if use_json:
+                    resp = self.session.post(action, json=payload, timeout=self.req_timeout, verify=False)
+                else:
+                    resp = self.session.post(action, data=payload, timeout=self.req_timeout, verify=False)
             except requests.RequestException:
                 continue
 
@@ -191,7 +203,7 @@ class APIDataExposureTesterModule(BaseModule):
             action, method, base_data = form["action"], form["method"], form["base_data"]
             if method != "POST":
                 continue  # mass assignment targets create/update actions, not GET
-            self._probe_mass_assignment(action, base_data)
+            self._probe_mass_assignment(action, base_data, use_json=False)
 
         # Path 2: the URL itself, treated as a raw JSON API endpoint. A
         # modern SPA's fetch()/axios call to a create/update endpoint has

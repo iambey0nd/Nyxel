@@ -124,6 +124,32 @@ class RemediationValidatorModule(BaseModule):
         except requests.RequestException as e:
             return e
 
+    def _build_control_request(self, request_data):
+        """
+        Build a 'clean' control variant of the captured request: every
+        query-string / form-data value replaced with a short benign
+        placeholder, so a retest can tell a genuine injection-caused signal
+        (500 / SQL error snippet) apart from a pre-existing condition the
+        endpoint exhibits regardless of input (e.g. it 500s on any request).
+        This is the same baseline discipline sqli_scanner.py itself applies
+        at discovery time (see `baseline_db_type` in that module) — this
+        module was skipping it on retest, trusting the raw signal alone.
+        """
+        from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
+        control = dict(request_data)
+        data = request_data.get("data")
+        if isinstance(data, dict) and data:
+            control["data"] = {k: "wmctrl1" for k in data}
+        else:
+            url = request_data.get("url") or ""
+            parsed = urlparse(url)
+            qs = parse_qs(parsed.query)
+            if qs:
+                control["url"] = urlunparse(parsed._replace(
+                    query=urlencode({k: "wmctrl1" for k in qs})
+                ))
+        return control
+
     def _classify(self, finding, resp):
         name = finding.get("vulnerability", "")
 
@@ -135,9 +161,32 @@ class RemediationValidatorModule(BaseModule):
         body = (resp.text or "").lower()
 
         if name == "SQL_Injection":
-            if resp.status_code >= 500 or any(s in body for s in SQL_ERROR_SNIPPETS):
-                return STILL_VULNERABLE, f"SQL error pattern still present (HTTP {resp.status_code})."
-            return FIXED, f"No SQL error pattern on retest (HTTP {resp.status_code})."
+            vulnerable_signal = resp.status_code >= 500 or any(s in body for s in SQL_ERROR_SNIPPETS)
+            if not vulnerable_signal:
+                return FIXED, f"No SQL error pattern on retest (HTTP {resp.status_code})."
+            # Signal present -- rule out a pre-existing condition (endpoint
+            # 500s / errors regardless of input) before confirming, instead
+            # of trusting the raw status/keyword signal on its own.
+            control_resp = self._replay(self._build_control_request(finding.get("request_data", {}) or {}))
+            if control_resp is None or isinstance(control_resp, Exception):
+                return STILL_VULNERABLE, (
+                    f"SQL error pattern still present (HTTP {resp.status_code}); a control request "
+                    "with the injected value neutralized failed to complete, so a pre-existing "
+                    "condition couldn't be ruled out, but the direct evidence is unchanged."
+                )
+            control_body = (control_resp.text or "").lower()
+            control_vulnerable = control_resp.status_code >= 500 or any(s in control_body for s in SQL_ERROR_SNIPPETS)
+            if control_vulnerable:
+                return INCONCLUSIVE, (
+                    f"HTTP {resp.status_code} / SQL error pattern appeared on retest, but the same "
+                    "signal also appears on a control request with the injected value neutralized -- "
+                    "this looks like a pre-existing condition, not evidence the injection is still "
+                    "exploitable. Re-run the SQLi Scanner module directly for a definitive answer."
+                )
+            return STILL_VULNERABLE, (
+                f"SQL error pattern still present (HTTP {resp.status_code}); confirmed absent on a "
+                "neutralized control request, so this isn't a pre-existing condition."
+            )
 
         if name == "Reflected_XSS":
             # The payload lives inside the same request_data we just
@@ -171,15 +220,39 @@ class RemediationValidatorModule(BaseModule):
             return INCONCLUSIVE, f"Unexpected status on retest: HTTP {resp.status_code}"
 
         if name in ("Credential_Stuffing", "Dictionary_Attack", "Rainbow_Pass_The_Hash"):
+            original_url = (finding.get("request_data", {}) or {}).get("url", "")
             resp = self._follow_if_same_origin(resp)
             if isinstance(resp, Exception):
                 return INCONCLUSIVE, f"Retest request failed to complete: {resp}"
             body = (resp.text or "").lower()
             final_url = (resp.url or "").lower()
-            if any(x in final_url for x in ["login", "signin", "error"]) or any(k in body for k in FAILURE_KEYWORDS):
+            login_url_tokens = ("login", "signin", "sign-in", "log-in", "auth", "error")
+            if any(k in body for k in FAILURE_KEYWORDS) or any(t in final_url for t in login_url_tokens):
                 return FIXED, "Replayed credentials no longer authenticate."
-            if any(k in body for k in SUCCESS_KEYWORDS):
+            # Same moved_off_login_url discipline as credential_stuffer.py's
+            # fixed success check: a status < 400 AND a final URL that
+            # actually differs from the login page (not just a keyword
+            # match) is much harder to false-positive on than body text
+            # alone. Without the status gate, an error page (4xx/5xx) whose
+            # URL happens to differ from `original_url` would otherwise be
+            # misread as a successful login -- exactly the bug fixed in
+            # credential_stuffer.py earlier this session.
+            moved_off_login = (
+                resp.status_code < 400
+                and bool(final_url)
+                and final_url.rstrip("/") != original_url.lower().rstrip("/")
+            )
+            if moved_off_login or any(k in body for k in SUCCESS_KEYWORDS):
                 return STILL_VULNERABLE, "Replayed credentials still authenticate successfully."
+            # A 4xx client-error status (400/401/403/404/405/422/...) means
+            # the server rejected the request outright before any auth
+            # logic could have succeeded -- unambiguous non-authentication,
+            # not merely "no keyword matched." Treating this as merely
+            # Inconclusive undersells a clear result (e.g. the endpoint
+            # doesn't even accept this method/path, so it plainly isn't a
+            # working credential vector).
+            if 400 <= resp.status_code < 500:
+                return FIXED, f"Server rejected the replayed request outright (HTTP {resp.status_code}); no authentication occurred."
             return INCONCLUSIVE, f"Ambiguous response on retest (HTTP {resp.status_code}); manual verification recommended."
 
         return INCONCLUSIVE, f"No type-specific retest logic for '{name}' yet; manual verification recommended."

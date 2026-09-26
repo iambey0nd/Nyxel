@@ -105,6 +105,16 @@ class LFITesterModule(BaseModule):
         self.req_timeout = self.config.get("lfi_timeout", 10)
         self.callback_url = self.config.get("ssrf_callback_url", "")
         self.session = self.get_http_session()
+        # The blind-guessing sweep (GUESSED_PARAM_NAMES x every crawled page)
+        # is what actually drives this module's request count into the
+        # thousands against a real multi-page site -- confirmed: every full
+        # scan against worldmonitor.app this session hit the orchestrator's
+        # 300s module timeout and never finished. Real, present-in-the-URL
+        # LFI params (candidate_params in run()) are cheap and stay uncapped
+        # -- that's a high-signal, naturally-small set. Only the blind guess
+        # sweep, which runs regardless of any signal that a page even has a
+        # file-include parameter, is bounded here.
+        self.max_guess_pages = int(self.config.get("lfi_max_guess_pages", 15) or 15)
 
     @property
     def display_name(self):
@@ -322,6 +332,14 @@ class LFITesterModule(BaseModule):
 
         print(f"    [LFI Tester] Derived {len(urls_to_scan)} endpoint(s) for LFI testing.")
 
+        # De-dupe by base path (no query) for the guess sweep specifically --
+        # several crawled URLs commonly share one base path with different
+        # query strings (pagination, sort order, filters), and blindly
+        # re-guessing the same param names against the same base path each
+        # time is pure duplicate work.
+        guess_bases_seen = set()
+        guess_pages_used = 0
+
         for url in urls_to_scan:
             parsed = urlparse(url)
             params = parse_qs(parsed.query)
@@ -331,6 +349,13 @@ class LFITesterModule(BaseModule):
                 all_findings.extend(self._test_param(url, param_name, params))
 
             base_url_no_query = urlunparse(parsed._replace(query=""))
+            if base_url_no_query in guess_bases_seen:
+                continue
+            if guess_pages_used >= self.max_guess_pages:
+                continue
+            guess_bases_seen.add(base_url_no_query)
+            guess_pages_used += 1
+
             for param_name in GUESSED_PARAM_NAMES:
                 if param_name in params:
                     continue
@@ -338,6 +363,12 @@ class LFITesterModule(BaseModule):
                     base_url_no_query, param_name, {param_name: ["home"]},
                     file_targets=FILE_TARGETS[:1], include_absolute=False,
                 ))
+
+        if guess_pages_used >= self.max_guess_pages and len(urls_to_scan) > self.max_guess_pages:
+            print(f"    [LFI Tester] Blind-guess sweep capped at {self.max_guess_pages} distinct base "
+                  f"page(s) (of {len(urls_to_scan)} crawled) -- raise --lfi-max-guess-pages for deeper "
+                  f"coverage. Params already visible in a URL's query string were still tested on "
+                  f"every page, uncapped.")
 
             all_findings.extend(self._test_forms(url))
 

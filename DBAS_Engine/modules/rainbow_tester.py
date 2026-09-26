@@ -1,9 +1,11 @@
 import hashlib
 import json
 import os
-import requests
 import sys
+import urllib3
 from typing import List, Tuple
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from modules.base import BaseModule
@@ -44,25 +46,27 @@ class RainbowTesterModule(BaseModule):
         super().__init__(target, config)
         self.table_path = os.path.join(os.path.dirname(__file__), "rainbow_table.json")
         self.username = self.config.get("username", "admin")
-
-    def _resolve_login_url(self) -> str:
-        """Prefer the real login endpoint discovered during recon (same
-        pattern used by the other auth-testing modules) over blindly
-        POSTing to self.target."""
-        crawled_list = self.config.get("crawled_pages_list", [])
-        for item in crawled_list:
-            if isinstance(item, dict):
-                forms = item.get("forms", [])
-                url = item.get("url", "")
-                if forms or "login" in url.lower() or "signin" in url.lower():
-                    return url
-        return self.target
+        # Was a bare `requests` module call -- missed the engine's shared
+        # session config (proxy rotation, --session-cookie for testing an
+        # authenticated area, WAF backoff) that every other HTTP-based
+        # module gets automatically via this helper.
+        self.session = self.get_http_session()
 
     def run(self):
-        target_url = self._resolve_login_url()
-        print(f"    [Rainbow Tester] Starting test on {target_url}...")
+        login_target = self.discover_login_target()
+        target_url = login_target["url"]
         results = {"attempts": 0, "successful_hashes": [], "message": ""}
-        
+
+        if not login_target["found"]:
+            print(f"    [Rainbow Tester] No login page/form found anywhere in the recon crawl of "
+                  f"{self.target} -- skipping rather than probing the bare target URL for hash-based auth.")
+            results["message"] = "No login page/form discovered during recon; technique not applicable."
+            results["skipped"] = True
+            self.results = results
+            return results
+
+        print(f"    [Rainbow Tester] Starting test on {target_url}...")
+
         if not os.path.exists(self.table_path):
             results["message"] = "Rainbow table JSON not found."
             self.results = results
@@ -99,8 +103,9 @@ class RainbowTesterModule(BaseModule):
         # idle-timeout check, ssrf_tester's suggestive-confidence probe).
         try:
             baseline_hash = RainbowCore.sha256_hash(os.urandom(16).hex())
-            baseline_resp = requests.post(
-                target_url, json={"username": self.username, "password": baseline_hash, "hash_auth": True}, timeout=5
+            baseline_resp = self.session.post(
+                target_url, json={"username": self.username, "password": baseline_hash, "hash_auth": True},
+                timeout=5, verify=False,
             )
             baseline_status, baseline_text = baseline_resp.status_code, baseline_resp.text
         except Exception:
@@ -111,7 +116,7 @@ class RainbowTesterModule(BaseModule):
             payload = {"username": self.username, "password": h, "hash_auth": True}
 
             try:
-                resp = requests.post(target_url, json=payload, timeout=5)
+                resp = self.session.post(target_url, json=payload, timeout=5, verify=False)
                 # Check for failure keywords first (avoid false positives from page templates)
                 is_failure = any(x in resp.text.lower() for x in ["incorrect", "invalid", "failed", "wrong"])
                 has_success_signal = resp.status_code == 200 and any(

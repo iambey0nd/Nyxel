@@ -190,9 +190,24 @@ class JWTTesterModule(BaseModule):
         return {"tested": True, "vulnerable": False,
                 "message": f"None of {len(COMMON_JWT_SECRETS)} common secrets matched the token's signature."}
 
+    def _walk_keys(self, obj):
+        """Yields every key in a nested dict/list structure -- JWT claims
+        are usually flat, but a payload embedding a nested object (e.g.
+        {"user": {"password": ...}}) would otherwise hide a sensitive key
+        from a top-level-only scan."""
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                yield k
+                yield from self._walk_keys(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                yield from self._walk_keys(item)
+
     def test_payload_hygiene(self):
         findings = {}
-        sensitive_keys = [k for k in self.payload.keys() if SENSITIVE_PAYLOAD_KEYS.search(k)]
+        sensitive_keys = sorted(set(
+            k for k in self._walk_keys(self.payload) if SENSITIVE_PAYLOAD_KEYS.search(k)
+        ))
         if sensitive_keys:
             findings["sensitive_claims"] = sensitive_keys
             self.log_poc_event(

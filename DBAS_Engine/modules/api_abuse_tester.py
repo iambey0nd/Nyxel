@@ -97,7 +97,40 @@ class APIAbuseTesterModule(BaseModule):
             "status_distribution": dict(status_tracker)
         }
 
+    def _run_baseline_check(self, count=5, delay=1.0):
+        """
+        A handful of slow, sequential, unmistakably-legitimate requests
+        BEFORE the burst test -- establishes what this endpoint's normal
+        status-code behavior looks like under light load with no volume
+        involved at all. Without this, the burst test's status codes are
+        uninterpretable in two directions:
+          - A target that 503s/403s on every single request regardless of
+            volume (a flaky dependency, a misconfigured health check, an
+            unrelated outage) would have those same codes counted as
+            "throttling engaged" and get credited with a rate-limiting
+            control it doesn't actually have.
+          - Conversely, if the baseline itself is clean, a burst-test
+            throttle signal is real, credible evidence the limiter engaged
+            specifically under load -- not an artifact of the endpoint
+            being broken in general.
+        Mirrors the baseline-differential discipline used elsewhere in this
+        codebase (sqli_scanner's baseline_db_type, credential_stuffer's
+        moved_off_login_url status gate, etc.) rather than trusting the
+        burst test's raw status codes on their own.
+        """
+        baseline_tracker = Counter()
+        for _ in range(count):
+            status, _, _, _ = self._make_request(self.target)
+            baseline_tracker[status] += 1
+            time.sleep(delay)
+        return dict(baseline_tracker)
+
     def run(self):
+        print(f"    [API Abuse] Establishing baseline (5 sequential, slow requests) before the burst test...")
+        baseline_dist = self._run_baseline_check()
+        baseline_throttle_hits = sum(baseline_dist.get(code, 0) for code in (429, 403, 503))
+        baseline_unstable = baseline_throttle_hits > 0 or baseline_dist.get("FAILED", 0) > 0
+
         # We run the stress test logic natively
         print(
             f"    [API Abuse] Starting Rate Limit Test on {self.target} (Vol: {self.volume}, Conc: {self.concurrency})")
@@ -105,6 +138,7 @@ class APIAbuseTesterModule(BaseModule):
             "Rate_Limit_Bypass", self.volume, self.concurrency)
 
         self.results["rate_limit_test"] = rl_stats
+        self.results["baseline_check"] = baseline_dist
 
         # Many real targets throttle without ever returning a literal 429 --
         # a WAF/load balancer commonly answers with 403 or 503 instead, and
@@ -122,7 +156,27 @@ class APIAbuseTesterModule(BaseModule):
         dropped_connection_hits = status_dist.get("FAILED", 0)
         throttle_signal = throttle_status_hits > 0 or dropped_connection_hits > rl_stats["volume"] * 0.1
 
-        if not throttle_signal:
+        if baseline_unstable:
+            # The endpoint already shows the same class of signal (errors /
+            # throttle-looking codes) even under light, non-abusive load --
+            # neither "vulnerable" nor "defended" can be concluded from the
+            # burst test alone, since we can't attribute its status codes to
+            # volume rather than a pre-existing condition.
+            self.results["vulnerability"] = (
+                "Inconclusive: baseline (light, non-abusive load) already showed "
+                f"{baseline_dist} before the burst test began, so the burst test's status "
+                "codes can't be attributed to rate limiting specifically -- this looks like a "
+                "pre-existing endpoint condition, not evidence for or against a rate-limiting control."
+            )
+            self.log_poc_event(
+                "Rate_Limit_Bypass_Inconclusive",
+                {"url": self.target, "method": "GET", "headers": dict(self.session.headers)},
+                f"Baseline check ({baseline_dist}) already showed throttle-like/error status codes "
+                f"under light load, before the {rl_stats['volume']}-request burst test began -- "
+                "rate-limiting conclusion is inconclusive, not a confirmed absence.",
+                severity="Info",
+            )
+        elif not throttle_signal:
             self.results["vulnerability"] = "No Rate Limiting Enforced (no 429/403/503 or connection drops seen)."
             # This finding must be logged as a PoC event, not just set on
             # self.results: the client-facing PDF report is built exclusively
@@ -138,7 +192,9 @@ class APIAbuseTesterModule(BaseModule):
                     "headers": dict(self.session.headers),
                 },
                 f"No throttling signal (429/403/503, or a meaningful rate of dropped connections) seen "
-                f"across {rl_stats['volume']} requests ({rl_stats['rps']} req/s) — rate limiting appears absent.",
+                f"across {rl_stats['volume']} requests ({rl_stats['rps']} req/s) — rate limiting appears absent. "
+                f"Baseline check ({baseline_dist}) confirmed the endpoint was healthy beforehand, so this "
+                f"isn't an artifact of a pre-existing endpoint problem.",
                 severity="Medium",
             )
 

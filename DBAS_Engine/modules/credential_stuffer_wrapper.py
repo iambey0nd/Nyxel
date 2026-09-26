@@ -48,6 +48,18 @@ class CredentialStufferWrapperModule(BaseModule):
                 ("root", "toor")
             ]
 
+        # Optional cap on how many pairs actually get tried, same idea as
+        # dictionary_attack_wrapper's dict_attack_max_passwords -- without
+        # this, a full loaded list (e.g. a SecLists username x password
+        # matrix) always runs end-to-end regardless of how much time this
+        # particular run can afford.
+        max_pairs = self.config.get("cred_stuff_max_pairs")
+        if max_pairs:
+            max_pairs = int(max_pairs)
+            if max_pairs < len(self.credentials):
+                print(f"    [Credential Stuffer] Capping to {max_pairs} of {len(self.credentials)} loaded pairs (cred_stuff_max_pairs).")
+                self.credentials = self.credentials[:max_pairs]
+
         # Estimate a realistic wall-clock budget from wordlist size x this
         # run's pacing pattern (mirrors CredentialStuffer's own pattern
         # resolution in credential_stuffer.py so the estimate matches what
@@ -77,28 +89,24 @@ class CredentialStufferWrapperModule(BaseModule):
         return self.stuffer.results
 
     def run(self):
-        crawled_list = self.config.get("crawled_pages_list", [])
-        discovered_fields = self.config.get("discovered_fields", {})
-        
-        # Determine exact target login URL from Stage 1 recon crawl
-        target_login_url = self.target
-        login_page_found = False
-        
-        for item in crawled_list:
-            if isinstance(item, dict):
-                forms = item.get("forms", [])
-                url = item.get("url", "")
-                if forms or "login" in url.lower() or "signin" in url.lower():
-                    target_login_url = url
-                    login_page_found = True
-                    break
+        login_target = self.discover_login_target()
+        target_login_url = login_target["url"]
+        username_field = login_target["username_field"]
+        password_field = login_target["password_field"]
 
-        username_field = discovered_fields.get("username_field") or self.config.get("username_field", "username")
-        password_field = discovered_fields.get("password_field") or self.config.get("password_field", "password")
+        if not login_target["found"]:
+            print(f"    [Credential Stuffer] No login page/form found anywhere in the recon crawl "
+                  f"of {self.target} -- this technique needs a traditional username+password login "
+                  f"surface, and none was discovered (the target may be OAuth/SSO/passkey-only, "
+                  f"or the login lives behind client-side JS the crawler didn't render). Skipping "
+                  f"rather than firing guessed-field requests at the bare target URL.")
+            self.results = {
+                "attempts": 0, "successful_logins": 0, "details": [],
+                "skipped": True,
+                "skipped_reason": "No login page/form discovered during recon; technique not applicable.",
+            }
+            return self.results
 
-        if not login_page_found:
-            print(f"    [Credential Stuffer] No login page identified from recon crawl; "
-                  f"falling back to scan target: {target_login_url}")
         print(f"    [Credential Stuffer] Target Login URL: {target_login_url}")
         print(f"    [Credential Stuffer] Target Input Fields: username={username_field}, password={password_field}")
 
@@ -135,10 +143,25 @@ class CredentialStufferWrapperModule(BaseModule):
                     "data": {username_field: res["user"], password_field: res["pass"]}
                 }
                 self.log_poc_event("Credential_Stuffing", req_data, f"Valid credentials found: {res['user']}:{res['pass']}")
-                    
+
+        locked_out = sorted({r["user"] for r in results if r.get("result") == "LOCKED_OUT"})
+        captcha_hit = any(r.get("result") == "CAPTCHA_BLOCKED" for r in results)
+        skipped = sum(1 for r in results if str(r.get("result", "")).startswith("SKIPPED_"))
+
+        if locked_out:
+            print(f"    [Credential Stuffer] Account lockout defense engaged for {len(locked_out)} "
+                  f"account(s): {', '.join(locked_out)}. This is a positive finding -- the target's "
+                  f"defenses activated -- not merely 'no valid credentials found'.")
+        if captcha_hit:
+            print(f"    [Credential Stuffer] CAPTCHA/challenge engaged mid-run; {skipped} remaining "
+                  f"attempt(s) were skipped rather than testing against a wall that was already up.")
+
         self.results = {
             "attempts": len(results),
             "successful_logins": success_count,
+            "locked_out_accounts": locked_out,
+            "captcha_triggered": captcha_hit,
+            "skipped_attempts": skipped,
             "details": results
         }
         return self.results

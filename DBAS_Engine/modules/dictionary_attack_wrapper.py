@@ -38,21 +38,28 @@ class DictionaryAttackWrapperModule(BaseModule):
         self.estimated_timeout = int(self.max_attempts * 15 * 1.3) + 60
 
     def run(self):
-        # Prefer the real login page discovered during recon (same pattern
-        # used by CredentialStufferWrapperModule) over blindly hitting
-        # self.target — PasswordTester still auto-detects the actual
+        # Prefer the real login page discovered during recon over blindly
+        # hitting self.target — PasswordTester still auto-detects the actual
         # username/password fields via the DOM once it's on the right page,
         # but it can only do that if it's pointed at a page that has a login
-        # form in the first place.
-        crawled_list = self.config.get("crawled_pages_list", [])
-        target_login_url = self.target
-        for item in crawled_list:
-            if isinstance(item, dict):
-                forms = item.get("forms", [])
-                url = item.get("url", "")
-                if forms or "login" in url.lower() or "signin" in url.lower():
-                    target_login_url = url
-                    break
+        # form in the first place. Shared with CredentialStufferWrapperModule
+        # via BaseModule.discover_login_target() so this scan (and its
+        # not-found fallback) only needs to be got right once.
+        login_target = self.discover_login_target()
+        target_login_url = login_target["url"]
+
+        if not login_target["found"]:
+            print(f"    [Dictionary Attack] No login page/form found anywhere in the recon crawl "
+                  f"of {self.target} -- this technique needs a traditional username+password login "
+                  f"page for Selenium to drive, and none was discovered (the target may be "
+                  f"OAuth/SSO/passkey-only, or the login lives behind client-side JS the crawler "
+                  f"didn't render). Skipping rather than launching a browser against the bare target URL.")
+            self.results = {
+                "attempts": 0, "successful_logins": 0, "found_password": None, "details": [],
+                "skipped": True,
+                "skipped_reason": "No login page/form discovered during recon; technique not applicable.",
+            }
+            return self.results
 
         print(f"    [Dictionary Attack] Target Login URL: {target_login_url}")
         print(f"    [Dictionary Attack] Starting test...")
@@ -90,11 +97,23 @@ class DictionaryAttackWrapperModule(BaseModule):
                     "data": {"username": self.username, "password": pw}
                 }
                 self.log_poc_event("Dictionary_Attack", req_data, f"Valid password found for {self.username}: {pw}")
-                    
+
+        locked_out = tester.halt_reason == "LOCKED_OUT"
+        captcha_hit = tester.halt_reason == "CAPTCHA_BLOCKED"
+        if locked_out:
+            print(f"    [Dictionary Attack] Account lockout defense engaged for '{self.username}' "
+                  f"after {len(tester.attempts_log)} attempt(s). This is a positive finding -- the "
+                  f"target's defenses activated -- not merely 'password not found'.")
+        elif captcha_hit:
+            print(f"    [Dictionary Attack] CAPTCHA/challenge engaged after {len(tester.attempts_log)} "
+                  f"attempt(s); stopped rather than continuing against a wall that was already up.")
+
         self.results = {
             "attempts": len(tester.attempts_log),
             "successful_logins": success_count,
             "found_password": successful_pw,
+            "account_locked_out": locked_out,
+            "captcha_triggered": captcha_hit,
             "details": tester.attempts_log
         }
         return self.results

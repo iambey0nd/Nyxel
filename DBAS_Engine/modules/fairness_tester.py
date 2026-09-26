@@ -29,6 +29,13 @@ class FairnessTesterModule(BaseModule):
         self.password = self.config.get("password", "testpass")
         self.username_field = self.config.get("username_field", "username")
         self.password_field = self.config.get("password_field", "password")
+        # NOTE: login discovery happens in run(), not here -- every module
+        # is instantiated up front in cli.py sharing one config dict BEFORE
+        # Apex Collector's recon has run, so config["crawled_pages_list"]
+        # is still empty/unset at __init__ time. Resolving it here would
+        # always see "not found", silently defeating the whole fix below.
+        self.login_url = self.target
+        self.login_found = False
 
     def record_result(self, category, passed):
         with self.stats_lock:
@@ -46,13 +53,13 @@ class FairnessTesterModule(BaseModule):
         # exactly the false-positive signal this test exists to detect.
         session = self.get_http_session(apply_backoff=False)
         try:
-            resp = session.post(self.target, data={self.username_field: self.username, self.password_field: self.password}, timeout=5)
+            resp = session.post(self.login_url, data={self.username_field: self.username, self.password_field: self.password}, timeout=5)
             if resp.status_code in [403, 429, 503]:
                 # False positive event: blocked a legit user
                 self.record_result("legit", False)
                 # Generate PoC of the false positive
                 req_data = {
-                    "url": self.target, "method": "POST", "headers": dict(session.headers),
+                    "url": self.login_url, "method": "POST", "headers": dict(session.headers),
                     "data": {self.username_field: self.username, self.password_field: self.password}
                 }
                 self.log_poc_event("False_Positive_Block", req_data, f"Status {resp.status_code} for valid creds")
@@ -73,7 +80,7 @@ class FairnessTesterModule(BaseModule):
             fake_pass = ''.join(random.choices(string.ascii_letters, k=8))
             session = self.get_http_session(apply_backoff=False)
             try:
-                resp = session.post(self.target, data={self.username_field: fake_user, self.password_field: fake_pass}, timeout=3)
+                resp = session.post(self.login_url, data={self.username_field: fake_user, self.password_field: fake_pass}, timeout=3)
                 if resp.status_code in [403, 429, 503]:
                     self.record_result("attack", False)
                 else:
@@ -92,7 +99,30 @@ class FairnessTesterModule(BaseModule):
                 self.record_result("attack", False)
 
     def run(self):
-        print(f"    [Fairness Tester] Commencing Legit vs Attack simulation on {self.target}...")
+        # Was posting straight to self.target (the bare homepage) regardless
+        # of whether a real login page/form was ever discovered -- the same
+        # "shoot at the homepage" gap fixed in credential_stuffer_wrapper.py,
+        # dictionary_attack_wrapper.py, and rainbow_tester.py this session.
+        # A "brute-force attempts not blocked" finding against a target with
+        # no traditional login page isn't testing what it claims to.
+        login_target = self.discover_login_target(self.username_field, self.password_field)
+        self.login_url = login_target["url"]
+        self.login_found = login_target["found"]
+
+        if not self.login_found:
+            print(f"    [Fairness Tester] No login page/form found anywhere in the recon crawl of "
+                  f"{self.target} -- this technique needs a traditional username+password login "
+                  f"surface, and none was discovered (the target may be OAuth/SSO/passkey-only, or "
+                  f"the login lives behind client-side JS the crawler didn't render). Skipping rather "
+                  f"than firing simulated legit/attack traffic at the bare target URL.")
+            self.results = {
+                "metrics": self.metrics, "false_positive_rate": 0.0, "false_negative_rate": 0.0,
+                "fairness_score": 0, "skipped": True,
+                "skipped_reason": "No login page/form discovered during recon; technique not applicable.",
+            }
+            return self.results
+
+        print(f"    [Fairness Tester] Commencing Legit vs Attack simulation on {self.login_url}...")
         threads = []
         for _ in range(20):
             t = threading.Thread(target=self.attack_worker, args=(5,))
@@ -122,7 +152,7 @@ class FairnessTesterModule(BaseModule):
         if self.metrics["attack_total"] >= 20 and fnr >= 80:
             self.log_poc_event(
                 "False_Negative_Bypass",
-                {"url": self.target, "method": "POST", "data": {self.username_field: "<random>", self.password_field: "<random>"}},
+                {"url": self.login_url, "method": "POST", "data": {self.username_field: "<random>", self.password_field: "<random>"}},
                 f"{self.metrics['attack_passed']}/{self.metrics['attack_total']} brute-force attempts "
                 f"({round(fnr, 1)}%) were not blocked (no 403/429/503) across the full attack volume — "
                 f"no rate-limiting or lockout observed to engage",

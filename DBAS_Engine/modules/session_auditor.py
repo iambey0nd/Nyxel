@@ -31,6 +31,12 @@ class SessionAuditorModule(BaseModule):
         # GET, then POST) so the same cookie missing the same flag isn't
         # logged as more than one PoC event per scan.
         self._flagged_cookie_issues = set()
+        # NOTE: resolved in run(), not here -- every module is instantiated
+        # up front in cli.py sharing one config dict BEFORE Apex Collector's
+        # recon has run, so config["crawled_pages_list"] is still empty at
+        # __init__ time (see the identical note in fairness_tester.py).
+        self.login_url = self.target
+        self.login_found = False
 
     def _check_cookie_flags(self, resp):
         """
@@ -87,7 +93,7 @@ class SessionAuditorModule(BaseModule):
         p_f = self.config.get('password_field', 'password')
         data = {u_f: self.username, p_f: self.password}
         try:
-            resp = s.post(self.target, data=data, timeout=self.req_timeout, allow_redirects=False)
+            resp = s.post(self.login_url, data=data, timeout=self.req_timeout, allow_redirects=False)
             return s, resp
         except requests.RequestException:
             return None, None
@@ -103,7 +109,7 @@ class SessionAuditorModule(BaseModule):
     def test_fixation(self):
         s = requests.Session()
         try:
-            initial_resp = s.get(self.target, timeout=self.req_timeout)
+            initial_resp = s.get(self.login_url, timeout=self.req_timeout)
             self._check_cookie_flags(initial_resp)
             init_cookies = s.cookies.get_dict()
             session_cookie_names = {k for k in init_cookies if self._SESSION_COOKIE_NAME_RE.search(k)}
@@ -113,7 +119,7 @@ class SessionAuditorModule(BaseModule):
             u_f = self.config.get('username_field', 'username')
             p_f = self.config.get('password_field', 'password')
 
-            login_resp = s.post(self.target, data={u_f: self.username, p_f: self.password}, timeout=self.req_timeout, allow_redirects=False)
+            login_resp = s.post(self.login_url, data={u_f: self.username, p_f: self.password}, timeout=self.req_timeout, allow_redirects=False)
             self._check_cookie_flags(login_resp)
             post_cookies = s.cookies.get_dict()
 
@@ -125,7 +131,7 @@ class SessionAuditorModule(BaseModule):
 
             if same_cookies and init_cookies:
                 u_f = self.config.get('username_field', 'username')
-                req_data = {"url": self.target, "method": "POST", "cookies": post_cookies, "data": {u_f: self.username}}
+                req_data = {"url": self.login_url, "method": "POST", "cookies": post_cookies, "data": {u_f: self.username}}
                 self.log_poc_event("Session_Fixation", req_data, "Cookie unchanged after auth")
                 return False, "Session ID reused (Fixation possible)"
             return True, "Session ID regenerated"
@@ -271,9 +277,30 @@ class SessionAuditorModule(BaseModule):
         }
 
     def run(self):
-        print(f"    [Session Auditor] Starting tests on {self.target}...")
+        # Was posting straight to self.target (the bare homepage) regardless
+        # of whether a real login page/form was ever discovered -- same
+        # "shoot at the homepage" gap fixed elsewhere this session
+        # (credential_stuffer_wrapper.py, dictionary_attack_wrapper.py,
+        # rainbow_tester.py, fairness_tester.py).
+        login_target = self.discover_login_target()
+        self.login_url = login_target["url"]
+        self.login_found = login_target["found"]
+
+        if not self.login_found:
+            print(f"    [Session Auditor] No login page/form found anywhere in the recon crawl of "
+                  f"{self.target} -- fixation/concurrent-session/token-replay all need a real login "
+                  f"to authenticate against, and none was discovered (the target may be "
+                  f"OAuth/SSO/passkey-only, or the login lives behind client-side JS the crawler "
+                  f"didn't render). Skipping rather than authenticating against the bare target URL.")
+            self.results = {
+                "skipped": True,
+                "skipped_reason": "No login page/form discovered during recon; technique not applicable.",
+            }
+            return self.results
+
+        print(f"    [Session Auditor] Starting tests on {self.login_url}...")
         results = {}
-        
+
         fixation_pass, fix_msg = self.test_fixation()
         results["session_fixation"] = {"passed": fixation_pass, "message": fix_msg}
         
