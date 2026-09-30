@@ -9,6 +9,9 @@ import { PricingPage } from './pages/PricingPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { PentestsPage } from './pages/PentestsPage'
 import { FindingsPage } from './pages/FindingsPage'
+import { PRReviewsPage } from './pages/PRReviewsPage'
+import { IntegrationsPage } from './pages/IntegrationsPage'
+import { ContainersPage } from './pages/ContainersPage'
 import { ChatPage } from './pages/ChatPage'
 import { DomainsPage } from './pages/DomainsPage'
 import { RepositoriesPage } from './pages/RepositoriesPage'
@@ -52,12 +55,15 @@ export default function App() {
             <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
             <Route path="/pentests" element={<ProtectedRoute><PentestsPage /></ProtectedRoute>} />
             <Route path="/findings" element={<ProtectedRoute><FindingsPage /></ProtectedRoute>} />
+            <Route path="/pr-reviews" element={<ProtectedRoute><PRReviewsPage /></ProtectedRoute>} />
             <Route path="/domains" element={<ProtectedRoute><DomainsPage /></ProtectedRoute>} />
             <Route path="/repositories" element={<ProtectedRoute><RepositoriesPage /></ProtectedRoute>} />
             <Route path="/chat" element={<ProtectedRoute><ChatPage /></ProtectedRoute>} />
             <Route path="/supply-chain" element={<ProtectedRoute><SupplyChainPage /></ProtectedRoute>} />
             <Route path="/asset-discovery" element={<ProtectedRoute><AssetDiscoveryPage /></ProtectedRoute>} />
             <Route path="/knowledge" element={<ProtectedRoute><KnowledgePage /></ProtectedRoute>} />
+            <Route path="/integrations" element={<ProtectedRoute><IntegrationsPage /></ProtectedRoute>} />
+            <Route path="/containers" element={<ProtectedRoute><ContainersPage /></ProtectedRoute>} />
             <Route path="/developers" element={<ProtectedRoute><DevelopersPage /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
             <Route path="/scan/new" element={<ProtectedRoute requireRole={['admin', 'analyst']}><ScanTypePage /></ProtectedRoute>} />

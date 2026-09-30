@@ -11,9 +11,13 @@ import type {
   InviteEntry,
   KnowledgeEntry,
   PocReport,
+  NotificationIntegrationEntry,
+  NotificationIntegrationType,
   Role,
   ScanStartRequest,
   ScanStatusResponse,
+  Severity,
+  SupplyChainDependency,
   SystemStats,
 } from './types'
 
@@ -89,6 +93,8 @@ export const api = {
   getKnowledgeBase: () => apiFetch<{ entries: KnowledgeEntry[] }>('/api/knowledge'),
 
   getAssets: () => apiFetch<{ assets: DiscoveredAsset[] }>('/api/assets'),
+
+  getSupplyChain: () => apiFetch<{ dependencies: SupplyChainDependency[] }>('/api/supply-chain'),
 
   chat: (message: string, history: ChatMessage[], scanId?: string) =>
     apiFetch<{ reply: string }>('/api/chat', {
@@ -190,6 +196,27 @@ export const api = {
 
   // ── GitHub integration ───────────────────────────────────────────────────
   getGithubStatus: () => apiFetch<GithubStatus>('/api/integrations/github/status'),
+
+  // ── Notification integrations (Slack / generic webhook) ──────────────────
+  listNotificationIntegrations: () => apiFetch<NotificationIntegrationEntry[]>('/api/integrations/notifications'),
+
+  createNotificationIntegration: (type: NotificationIntegrationType, name: string, url: string, minSeverity: Severity) =>
+    apiFetch<NotificationIntegrationEntry>('/api/integrations/notifications', {
+      method: 'POST',
+      body: JSON.stringify({ type, name, url, min_severity: minSeverity }),
+    }),
+
+  updateNotificationIntegration: (id: string, patch: { name?: string; min_severity?: Severity; active?: boolean }) =>
+    apiFetch<NotificationIntegrationEntry>(`/api/integrations/notifications/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteNotificationIntegration: (id: string) =>
+    apiFetch<{ message: string }>(`/api/integrations/notifications/${id}`, { method: 'DELETE' }),
+
+  testNotificationIntegration: (id: string) =>
+    apiFetch<{ message: string }>(`/api/integrations/notifications/${id}/test`, { method: 'POST' }),
 
   getGithubInstallUrl: () => apiFetch<{ install_url: string }>('/api/integrations/github/install-url'),
 

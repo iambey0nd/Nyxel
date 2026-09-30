@@ -41,11 +41,11 @@ const GROUPS: NavItem[][] = [
     { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/pentests', label: 'Pentests', icon: ScanSearch },
     { to: '/findings', label: 'Findings', icon: ListChecks },
-    { label: 'PR Reviews', icon: GitPullRequest, locked: true },
+    { to: '/pr-reviews', label: 'PR Reviews', icon: GitPullRequest },
   ],
   [
     { to: '/supply-chain', label: 'Supply Chain', icon: Boxes },
-    { label: 'Containers', icon: Container, locked: true },
+    { to: '/containers', label: 'Containers', icon: Container },
     { to: '/chat', label: 'Chat', icon: MessageSquare },
   ],
   [
@@ -56,7 +56,7 @@ const GROUPS: NavItem[][] = [
   ],
   [
     { to: '/knowledge', label: 'Knowledge', icon: BookOpen },
-    { label: 'Integrations', icon: Plug, locked: true },
+    { to: '/integrations', label: 'Integrations', icon: Plug },
     { to: '/developers', label: 'API', icon: Code2 },
   ],
   [

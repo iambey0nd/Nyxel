@@ -72,3 +72,7 @@ DBAS_Engine/uploads/
 # category as reports/), not source, and can reference real test targets.
 DBAS_Engine/audit_log/
 
+
+# DBAS launcher's local secrets/cache -- never commit
+.dbas_secrets.env
+.dbas_cache/

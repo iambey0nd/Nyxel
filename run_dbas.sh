@@ -1,71 +1,86 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Single-command DBAS launcher -- run from anywhere, e.g.:
+#   ~/Downloads/DBAS-FINAL/run_dbas.sh
+#       Starts the product itself: backend (FastAPI) + dashboard (React).
+#       Nothing is scanned -- this just brings the app up so you can drive
+#       it from the UI. Runs in the foreground; Ctrl+C stops both.
+#
+#   ~/Downloads/DBAS-FINAL/run_dbas.sh --target https://... [any cli.py flag]
+#       Advanced/CLI use: runs a scan directly via cli.py instead of
+#       starting the app. Passed straight through, see --help.
+set -euo pipefail
 
-# Exit immediately if a command exits with a non-zero status
-set -e
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENGINE_DIR="$SCRIPT_DIR/DBAS_Engine"
+FRONTEND_DIR="$SCRIPT_DIR/DBAS_FRONTEND"
+VENV_PY="$SCRIPT_DIR/.venv/bin/python3"
+SECRETS_FILE="$SCRIPT_DIR/.dbas_secrets.env"
+BACKEND_PORT=8000
+FRONTEND_PORT=8443
 
-# Get the absolute path of the workspace directory
-BASE_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-FRONTEND_DIR="$BASE_DIR/DBAS_FRONTEND"
-ENGINE_DIR="$BASE_DIR/DBAS_Engine"
-
-echo "=================================================="
-echo "          Starting DBAS Deployment Suite         "
-echo "=================================================="
-
-# 0. Preflight: fail with a clear message instead of a raw "command not found"
-for cmd in python3 node npm; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        echo "[!] Required tool '$cmd' was not found on PATH. Install it and re-run this script."
-        exit 1
-    fi
-done
-
-# 1. Check if node_modules exists, run npm install if not
-if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
-    echo "[*] Initializing frontend dependencies..."
-    cd "$FRONTEND_DIR" && npm install
+if [ ! -x "$VENV_PY" ]; then
+    echo "[!] Python venv not found at $VENV_PY -- has the project moved?" >&2
+    exit 1
 fi
 
-# 2. Compile React frontend assets
-echo "[*] Compiling frontend production bundle..."
-cd "$FRONTEND_DIR"
-npm run build
-
-# 3. Auto-initialize Python virtual environment if missing OR broken.
-# A folder existing at .venv is not enough: if this project folder was ever
-# moved or renamed, the venv's interpreter shebangs/symlinks point at a path
-# that no longer exists, and every command in .venv/bin silently fails. Verify
-# the interpreter actually runs, not just that the directory is there.
-# NOTE: this must be .venv (not venv) -- that's the environment the rest of
-# the project (git pre-push hook, dev workflow) already uses, so reusing it
-# here avoids silently maintaining two separate dependency sets.
-NEED_VENV_REBUILD=0
-if [ ! -d "$BASE_DIR/.venv" ]; then
-    NEED_VENV_REBUILD=1
-elif ! "$BASE_DIR/.venv/bin/python3" -c "import sys" >/dev/null 2>&1; then
-    echo "[!] Existing venv at $BASE_DIR/.venv appears broken (likely stale after a folder move/rename). Rebuilding..."
-    rm -rf "$BASE_DIR/.venv"
-    NEED_VENV_REBUILD=1
+if [ -f "$SECRETS_FILE" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$SECRETS_FILE"
+    set +a
 fi
 
-if [ "$NEED_VENV_REBUILD" -eq 1 ]; then
-    echo "[*] Python virtual environment not found or broken. Initializing..."
-    python3 -m venv "$BASE_DIR/.venv"
-    echo "[*] Upgrading pip..."
-    "$BASE_DIR/.venv/bin/pip" install --upgrade pip
-    echo "[*] Installing DBAS engine dependencies from requirements.txt..."
-    "$BASE_DIR/.venv/bin/pip" install -r "$BASE_DIR/requirements.txt"
+# ── Advanced mode: args given -> run a scan via cli.py directly ────────────
+if [ "$#" -gt 0 ]; then
+    cd "$ENGINE_DIR"
+    exec "$VENV_PY" cli.py "$@"
 fi
 
-# 4. Open browser tab to the localhost port in 1.5 seconds (gives server time to bind)
-echo "[*] Opening DBAS Dashboard at http://localhost:8000..."
-if [[ "$OSTYPE" == "darwin"* ]]; then
-    (sleep 1.5 && open http://localhost:8000) &
-elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
-    (sleep 1.5 && xdg-open http://localhost:8000) &
+# ── Default mode: start the product (backend + dashboard) ──────────────────
+port_in_use() { lsof -i ":$1" -sTCP:LISTEN >/dev/null 2>&1; }
+
+if port_in_use "$BACKEND_PORT"; then
+    echo "[!] Port $BACKEND_PORT is already in use -- is DBAS already running?" >&2
+    echo "    Check with: lsof -i :$BACKEND_PORT" >&2
+    exit 1
+fi
+if port_in_use "$FRONTEND_PORT"; then
+    echo "[!] Port $FRONTEND_PORT is already in use -- is DBAS already running?" >&2
+    echo "    Check with: lsof -i :$FRONTEND_PORT" >&2
+    exit 1
 fi
 
-# 5. Boot FastAPI Backend (which now hosts the built React app at /)
-echo "[*] Launching combined server..."
-cd "$ENGINE_DIR"
-"$BASE_DIR/.venv/bin/python3" server.py
+if ! docker info >/dev/null 2>&1; then
+    echo "[!] Docker isn't running -- start Docker Desktop first (needed for the app's own auth database)." >&2
+    exit 1
+fi
+
+echo "[*] Starting DBAS's auth database..."
+docker compose -f "$SCRIPT_DIR/docker-compose.dev.yml" up -d
+
+echo "[*] Starting backend (FastAPI) on :$BACKEND_PORT..."
+(cd "$ENGINE_DIR" && exec "$VENV_PY" -m uvicorn server:app --host 127.0.0.1 --port "$BACKEND_PORT") &
+BACKEND_PID=$!
+
+echo "[*] Starting dashboard (React) on :$FRONTEND_PORT..."
+(cd "$FRONTEND_DIR" && exec npm run dev -- --port "$FRONTEND_PORT") &
+FRONTEND_PID=$!
+
+cleanup() {
+    echo ""
+    echo "[*] Stopping DBAS..."
+    kill "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
+    wait "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+sleep 3
+echo ""
+echo "[✓] Dashboard:  http://localhost:$FRONTEND_PORT"
+echo "[✓] Backend:    http://127.0.0.1:$BACKEND_PORT"
+echo ""
+echo "    (worldmonitor, the demo scan target, is separate -- start it with"
+echo "     the 'New Scan' flow in the dashboard, or manually if needed)"
+echo ""
+echo "Press Ctrl+C to stop both."
+wait

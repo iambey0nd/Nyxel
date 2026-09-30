@@ -310,6 +310,13 @@ CVSS_DATABASE = {
         "cwe": "CWE-1104",
         "description": "Use of unmaintained or vulnerable third-party components"
     },
+    "Container_OS_Package_Vulnerability": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-1104",
+        "description": "Known-vulnerable OS package baked into a container image"
+    },
 
     # CORS
     "CORS_Misconfiguration": {

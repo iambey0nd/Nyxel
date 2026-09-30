@@ -28,6 +28,34 @@ LOCAL_VULN_DB = {
     ]
 }
 
+# Reachability check (cheap "is this vulnerable package even imported"
+# tier only -- not a call-graph/symbol-level analysis). A hit proves the
+# package is imported somewhere; a miss does NOT prove it's safe (dynamic
+# import()/reflection/framework auto-wiring all evade a static grep) --
+# see the anti-overclaim note on _check_reachability(). This exists purely
+# to help a reader prioritize; it never changes a finding's severity or
+# suppresses it, matching how every other DBAS module treats a lack of
+# evidence (report honestly, don't hide the finding).
+_SOURCE_EXTENSIONS = {
+    "npm": (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue"),
+    "PyPI": (".py",),
+    "Go": (".go",),
+}
+
+
+def _import_pattern(package_name: str, ecosystem: str):
+    esc = re.escape(package_name)
+    if ecosystem == "npm":
+        # require('pkg'), require('pkg/sub'), import ... from 'pkg', from 'pkg/sub'
+        return re.compile(rf"""require\(\s*['"]{esc}(?:/[^'"]*)?['"]\s*\)|from\s+['"]{esc}(?:/[^'"]*)?['"]""")
+    if ecosystem == "PyPI":
+        # import pkg / import pkg.sub / from pkg import x / from pkg.sub import x
+        return re.compile(rf"""^\s*(?:import\s+{esc}(?:\.\S+)?\b|from\s+{esc}(?:\.\S+)?\s+import\b)""", re.MULTILINE)
+    if ecosystem == "Go":
+        # import "example.com/pkg" or grouped import ( ... "example.com/pkg" ... )
+        return re.compile(rf'"{esc}(?:/[^"]*)?"')
+    return None
+
 class SCAScannerModule(BaseModule):
     """
     SCA Module: Software Composition Analysis & Dependency Scanner.
@@ -51,13 +79,125 @@ class SCAScannerModule(BaseModule):
         self._osv_queries_attempted = 0
         self._osv_queries_failed = 0
         self._autofix_count = 0
+        # Cache of candidate source file paths per ecosystem, built once per
+        # run() and reused across every vulnerable package's reachability
+        # check -- avoids re-walking the whole target tree once per finding.
+        self._source_files_by_ecosystem: Dict[str, List[str]] = {}
+        # Full OSV vuln objects by id, shared across every package the
+        # batch path finds it for (see _fetch_osv_vuln_details()).
+        self._osv_detail_cache: Dict[str, dict] = {}
 
     @property
     def display_name(self) -> str:
         return "SCA Dependency Scanner"
 
+    @staticmethod
+    def _cvss_v31_base_score(vector: str) -> float:
+        """
+        Real CVSS v3.1 base-score formula (FIRST.org's published spec),
+        applied to the metric values in a "CVSS:3.1/AV:N/AC:L/..." vector
+        string. OSV.dev's severity[].score for CVSS_V3 entries is this
+        vector string, NOT a numeric score -- feeding it straight to
+        float() (the original code) always raised, was silently swallowed
+        by the caller's broad except-Exception, and defaulted every single
+        CVSS_V3-scored finding to "Medium" regardless of actual severity.
+        Computing the real score here means a Critical OSV finding is
+        actually reported as Critical, not silently flattened to Medium --
+        the same "don't guess a score" standard applied to DBAS's own CVSS
+        scorer elsewhere in this codebase.
+        """
+        metrics = {}
+        for part in vector.split('/'):
+            if ':' in part:
+                k, val = part.split(':', 1)
+                metrics[k] = val
+
+        AV = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}.get(metrics.get("AV"), 0.85)
+        AC = {"L": 0.77, "H": 0.44}.get(metrics.get("AC"), 0.77)
+        UI = {"N": 0.85, "R": 0.62}.get(metrics.get("UI"), 0.85)
+        scope_changed = metrics.get("S") == "C"
+        if metrics.get("PR") == "N":
+            PR = 0.85
+        elif metrics.get("PR") == "L":
+            PR = 0.68 if scope_changed else 0.62
+        elif metrics.get("PR") == "H":
+            PR = 0.50 if scope_changed else 0.27
+        else:
+            PR = 0.85
+        C = {"N": 0.0, "L": 0.22, "H": 0.56}.get(metrics.get("C"), 0.0)
+        I = {"N": 0.0, "L": 0.22, "H": 0.56}.get(metrics.get("I"), 0.0)
+        A = {"N": 0.0, "L": 0.22, "H": 0.56}.get(metrics.get("A"), 0.0)
+
+        iss = 1 - ((1 - C) * (1 - I) * (1 - A))
+        if scope_changed:
+            impact = 7.52 * (iss - 0.029) - 3.25 * pow(iss - 0.02, 15)
+        else:
+            impact = 6.42 * iss
+        exploitability = 8.22 * AV * AC * PR * UI
+
+        if impact <= 0:
+            return 0.0
+        base = (1.08 * (impact + exploitability)) if scope_changed else (impact + exploitability)
+        base = min(base, 10.0)
+        # CVSS "Roundup": round UP to the nearest 0.1, not standard rounding.
+        import math
+        return math.ceil(base * 10) / 10
+
+    def _parse_osv_vuln(self, v: dict, package_name: str, ecosystem: str) -> Dict[str, Any]:
+        """Shared OSV vuln-object -> DBAS finding-dict parser, used by both
+        the single-query and batch query paths so they stay identical."""
+        aliases = v.get("aliases", [])
+        cve = aliases[0] if aliases else v.get("id", "CVE-Unknown")
+        summary = v.get("summary", "SCA Dependency Vulnerability")
+        details = v.get("details", "")
+
+        # Prefer GHSA's own plain-text severity label when present -- it's
+        # already a human triage call (LOW/MODERATE/HIGH/CRITICAL), no
+        # vector math needed and nothing to get wrong.
+        db_severity = (v.get("database_specific", {}) or {}).get("severity")
+        sev_map = {"LOW": "Low", "MODERATE": "Medium", "HIGH": "High", "CRITICAL": "Critical"}
+        sev = sev_map.get((db_severity or "").upper())
+
+        if sev is None:
+            for s in v.get("severity", []):
+                if s.get("type") != "CVSS_V3":
+                    continue
+                raw = s.get("score", "")
+                try:
+                    # A few ecosystems really do give a bare numeric score.
+                    score = float(raw)
+                except (TypeError, ValueError):
+                    if isinstance(raw, str) and raw.startswith("CVSS:3"):
+                        score = self._cvss_v31_base_score(raw)
+                    else:
+                        continue
+                if score >= 9.0:
+                    sev = "Critical"
+                elif score >= 7.0:
+                    sev = "High"
+                elif score >= 4.0:
+                    sev = "Medium"
+                else:
+                    sev = "Low"
+                break
+
+        if sev is None:
+            sev = "Medium"  # OSV gave no usable severity signal at all
+
+        return {
+            "cve": cve,
+            "severity": sev,
+            "description": summary or details[:100] or "Vulnerability in third-party library",
+            "cwe": "CWE-1104",
+            "fixed_version": self._extract_fixed_version(v, package_name, ecosystem),
+        }
+
     def _query_osv(self, package_name: str, version: str, ecosystem: str) -> List[Dict[str, Any]]:
-        """Query OSV.dev open vulnerability database (online)."""
+        """Query OSV.dev open vulnerability database (online), one package
+        at a time. Used for requirements.txt/go.mod (typically tens of
+        direct-only dependencies, not worth batching). For npm's full
+        (direct + transitive) package list, which can run into the
+        thousands on a real project, see _check_vulnerabilities_bulk()."""
         url = "https://api.osv.dev/v1/query"
         payload = {
             "version": version,
@@ -77,39 +217,107 @@ class SCAScannerModule(BaseModule):
             # Set a fast 3-second timeout to avoid blocking offline executions
             with urllib.request.urlopen(req, timeout=3) as resp:
                 res_data = json.loads(resp.read().decode('utf-8'))
-                vulns = res_data.get("vulns", [])
-                parsed_vulns = []
-                for v in vulns:
-                    aliases = v.get("aliases", [])
-                    cve = aliases[0] if aliases else v.get("id", "CVE-Unknown")
-                    summary = v.get("summary", "SCA Dependency Vulnerability")
-                    details = v.get("details", "")
-
-                    # Estimate severity from CVSS if available
-                    sev = "Medium"
-                    for s in v.get("severity", []):
-                        if s.get("type") == "CVSS_V3":
-                            score = float(s.get("score", 5.0))
-                            if score >= 9.0:
-                                sev = "Critical"
-                            elif score >= 7.0:
-                                sev = "High"
-                            elif score >= 4.0:
-                                sev = "Medium"
-                            else:
-                                sev = "Low"
-
-                    parsed_vulns.append({
-                        "cve": cve,
-                        "severity": sev,
-                        "description": summary or details[:100] or "Vulnerability in third-party library",
-                        "cwe": "CWE-1104",
-                        "fixed_version": self._extract_fixed_version(v, package_name, ecosystem),
-                    })
-                return parsed_vulns
+                return [self._parse_osv_vuln(v, package_name, ecosystem) for v in res_data.get("vulns", [])]
         except Exception:
             self._osv_queries_failed += 1
             return []
+
+    def _query_osv_batch(self, packages: List[Dict[str, str]], ecosystem: str) -> tuple:
+        """
+        Queries OSV.dev's /v1/querybatch endpoint -- up to 1000 packages in
+        ONE request instead of one network round-trip per package. Without
+        this, scanning a real project's full transitive dependency tree
+        (package-lock.json routinely resolves 1000+ packages on anything
+        beyond a toy app) after the transitive-scanning fix above would mean
+        1000+ serial HTTP round-trips just for one manifest -- confirmed in
+        practice against a real production monorepo's root lockfile alone
+        (1796 packages): serial querying was still running after 3+ minutes
+        and would have taken well over the timeout of any reasonable scan.
+
+        The batch endpoint only returns vuln IDs + modified timestamps, not
+        full vuln objects, so a second pass fetches full details per UNIQUE
+        id found (far fewer than the package count, since most packages
+        have zero vulnerabilities) via _fetch_osv_vuln_details(), which
+        caches by id so the same CVE affecting multiple packages/ecosystems
+        is only ever fetched once.
+
+        Returns (id_lists, failed_indices): id_lists[i] is the list of vuln
+        ids for packages[i] (empty list if a query genuinely found nothing);
+        failed_indices is the set of indices whose CHUNK's request itself
+        failed (network/timeout/OSV outage) -- the caller falls those back
+        to the local table, same as the single-query path already does.
+        """
+        url = "https://api.osv.dev/v1/querybatch"
+        id_lists: List[List[str]] = [[] for _ in packages]
+        failed_indices = set()
+        CHUNK = 1000  # OSV's documented batch size limit
+        for start in range(0, len(packages), CHUNK):
+            chunk = packages[start:start + CHUNK]
+            chunk_indices = range(start, start + len(chunk))
+            queries = [{"package": {"name": p["name"], "ecosystem": ecosystem}, "version": p["version"]} for p in chunk]
+            payload = {"queries": queries}
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode('utf-8'),
+                headers={'Content-Type': 'application/json'},
+                method='POST',
+            )
+            self._osv_queries_attempted += len(chunk)
+            try:
+                # A batch of up to 1000 packages needs real headroom over the
+                # 3s single-query timeout -- 30s for the whole chunk, not per
+                # package.
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    res_data = json.loads(resp.read().decode('utf-8'))
+                    results = res_data.get("results", [])
+                    for offset, result in enumerate(results):
+                        idx = start + offset
+                        vulns = result.get("vulns", [])
+                        id_lists[idx] = [v.get("id") for v in vulns if v.get("id")]
+            except Exception:
+                self._osv_queries_failed += len(chunk)
+                failed_indices.update(chunk_indices)
+        return id_lists, failed_indices
+
+    def _fetch_osv_vuln_details(self, vuln_id: str) -> dict:
+        """Full vuln object for one OSV/GHSA id, cached for the life of this
+        module instance -- the batch endpoint only returns ids, so this is
+        the second pass that gets the actual summary/severity/fix data."""
+        if vuln_id in self._osv_detail_cache:
+            return self._osv_detail_cache[vuln_id]
+        url = f"https://api.osv.dev/v1/vulns/{vuln_id}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+        except Exception:
+            data = {}
+        self._osv_detail_cache[vuln_id] = data
+        return data
+
+    def _check_vulnerabilities_bulk(self, packages: List[Dict[str, str]], ecosystem: str) -> Dict[int, List[Dict[str, Any]]]:
+        """
+        Bulk equivalent of _check_vulnerability() for a whole package list
+        at once -- one OSV batch call (chunked at 1000) instead of N serial
+        single-package calls. packages: list of {"name":..., "version":...}.
+        Returns index -> parsed vuln list, same shape _check_vulnerability
+        returns for one package. Indices whose batch chunk failed fall back
+        to the local table, exactly like the single-query path.
+        """
+        results: Dict[int, List[Dict[str, Any]]] = {}
+        if not packages:
+            return results
+        id_lists, failed_indices = self._query_osv_batch(packages, ecosystem)
+        for idx, pkg in enumerate(packages):
+            if idx in failed_indices:
+                results[idx] = self._check_vulnerability_local_only(pkg["name"], pkg["version"])
+                continue
+            parsed = []
+            for vuln_id in id_lists[idx]:
+                detail = self._fetch_osv_vuln_details(vuln_id)
+                if detail:
+                    parsed.append(self._parse_osv_vuln(detail, pkg["name"], ecosystem))
+            results[idx] = parsed
+        return results
 
     def _extract_fixed_version(self, osv_vuln: dict, package_name: str, ecosystem: str):
         """
@@ -139,14 +347,11 @@ class SCAScannerModule(BaseModule):
         except Exception:
             return fixed_versions[0]
 
-    def _check_vulnerability(self, name: str, version: str, ecosystem: str) -> List[Dict[str, Any]]:
-        """Evaluate library version using online OSV.dev and local fallback database."""
-        # 1. Try online API first
-        online_vulns = self._query_osv(name, version, ecosystem)
-        if online_vulns:
-            return online_vulns
-            
-        # 2. Fallback to local offline dictionary
+    def _check_vulnerability_local_only(self, name: str, version: str) -> List[Dict[str, Any]]:
+        """The 5-entry offline fallback table only -- shared by the
+        single-query path (_check_vulnerability, when OSV itself returns
+        nothing) and the batch path (_check_vulnerabilities_bulk, when a
+        whole chunk's OSV request failed)."""
         local_entries = LOCAL_VULN_DB.get(name.lower(), [])
         matched = []
         for entry in local_entries:
@@ -155,7 +360,7 @@ class SCAScannerModule(BaseModule):
             try:
                 def parse_ver(v_str):
                     return [int(x) for x in re.sub(r'[^\d.]', '', v_str).split('.') if x.isdigit()]
-                
+
                 curr_parsed = parse_ver(version)
                 max_parsed = parse_ver(entry["max_version"])
                 if curr_parsed <= max_parsed:
@@ -175,6 +380,67 @@ class SCAScannerModule(BaseModule):
                         "cwe": entry["cwe"]
                     })
         return matched
+
+    def _check_vulnerability(self, name: str, version: str, ecosystem: str) -> List[Dict[str, Any]]:
+        """Evaluate library version using online OSV.dev and local fallback database."""
+        online_vulns = self._query_osv(name, version, ecosystem)
+        if online_vulns:
+            return online_vulns
+        return self._check_vulnerability_local_only(name, version)
+
+    def _build_source_file_index(self, target_path: str, ecosystem: str) -> List[str]:
+        """
+        File paths under target_path (excluding vendored dirs, same list as
+        the manifest walk) whose extension matches this ecosystem, built
+        once per ecosystem per run and cached in self._source_files_by_ecosystem.
+        """
+        if ecosystem in self._source_files_by_ecosystem:
+            return self._source_files_by_ecosystem[ecosystem]
+        exts = _SOURCE_EXTENSIONS.get(ecosystem, ())
+        files = []
+        if exts:
+            for root, dirs, filenames in os.walk(target_path):
+                if self._is_excluded_dir(root, target_path):
+                    dirs[:] = []
+                    continue
+                for fn in filenames:
+                    if fn.endswith(exts):
+                        files.append(os.path.join(root, fn))
+        self._source_files_by_ecosystem[ecosystem] = files
+        return files
+
+    def _check_reachability(self, package_name: str, ecosystem: str, target_path: str) -> str:
+        """
+        Cheap import-check reachability tier: does ANY application source
+        file (excluding vendored/node_modules/venv dirs) import this
+        package? Returns "imported", "not_imported", or "unknown" (no
+        pattern for this ecosystem, or the search itself errored).
+
+        This is NOT proof the vulnerable code path executes -- it is one
+        rung of Strix's reachability ladder (import check only, no
+        symbol-level or call-graph analysis) and is reported as a
+        confidence signal alongside the finding, never as a reason to
+        suppress or downgrade it. "not_imported" does not mean safe: a
+        dynamic import(), reflection, or framework auto-wiring all evade
+        this static search.
+        """
+        pattern = _import_pattern(package_name, ecosystem)
+        if pattern is None:
+            return "unknown"
+        try:
+            for filepath in self._build_source_file_index(target_path, ecosystem):
+                try:
+                    if os.path.getsize(filepath) > 1_000_000:
+                        continue  # skip huge/bundled files -- not real hand-written source
+                    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                except OSError:
+                    continue
+                if pattern.search(content):
+                    return "imported"
+            return "not_imported"
+        except Exception:
+            return "unknown"
 
     def _scan_requirements(self, filepath: str):
         """Parse Python requirements.txt manifest."""
@@ -200,54 +466,91 @@ class SCAScannerModule(BaseModule):
                     
                     vulns = self._check_vulnerability(pkg_name, pkg_ver, "PyPI")
                     for vuln in vulns:
-                        self._log_finding(pkg_name, pkg_ver, filepath, vuln)
+                        # requirements.txt lists direct deps only -- pip has no
+                        # lockfile-equivalent this scanner resolves yet, so
+                        # transitive Python dependencies aren't covered here.
+                        self._log_finding(
+                            pkg_name, pkg_ver, filepath, vuln,
+                            is_direct=True, introduced_by=None, ecosystem="PyPI",
+                        )
         except Exception as e:
             print(f"    [!] Error parsing requirements.txt: {e}")
 
-    def _load_npm_lockfile_versions(self, manifest_dir: str) -> Dict[str, str]:
+    def _load_npm_lockfile_full(self, manifest_dir: str, direct_deps: set) -> List[Dict[str, Any]]:
         """
-        Resolve actually-installed versions from package-lock.json (v2/v3
-        format: {"packages": {"node_modules/<name>": {"version": ...}}}).
-        Only top-level 'node_modules/<name>' entries (no further nested
-        node_modules segments) are used -- that's the version actually
-        resolved for a DIRECT dependency of this package.json, which is
-        what a query against package.json's own dependency list needs.
+        Every package the lockfile actually resolved, direct AND transitive
+        -- not just the ones package.json declares. A direct dependency's
+        own vulnerable sub-dependency (e.g. package.json lists 'express',
+        but the CVE is in 'qs', which express pulls in) was previously never
+        even queried, since _scan_package_json only ever looked at
+        package.json's own dependency list. Most real-world CVEs land in
+        transitive dependencies, not direct ones, so that was the single
+        biggest coverage gap in this scanner.
 
-        Without this, a range like "^4.17.0" gets queried at its raw
-        minimum (4.17.0) regardless of what's actually installed
-        (4.17.21, say) -- which can both miss a real vulnerability in the
-        resolved version and flag a range that the resolved version isn't
-        actually affected by. Every real SCA tool (Snyk, Dependabot, `npm
-        audit`) reads the lockfile for exactly this reason.
+        For each entry, resolves:
+        - is_direct: True only for a genuinely top-level 'node_modules/<name>'
+          entry whose name is also declared in package.json.
+        - introduced_by: for a NESTED entry (npm had to install a private
+          copy inside another package's own node_modules, usually because of
+          a version conflict), the immediate parent package from the path
+          itself -- e.g. 'node_modules/express/node_modules/qs' means 'qs'
+          was installed specifically for 'express'. Left as None for a
+          top-level transitive package that npm managed to hoist/dedupe,
+          since the lockfile's flat structure doesn't reveal which direct
+          dependency asked for it without a full resolution-graph walk;
+          left unset rather than guessed, matching this codebase's existing
+          discipline against unverified claims.
         """
         lock_path = os.path.join(manifest_dir, "package-lock.json")
-        versions = {}
         if not os.path.exists(lock_path):
-            return versions
+            return []
         try:
             with open(lock_path, "r", encoding="utf-8", errors="ignore") as f:
                 lock_data = json.load(f)
-            packages = lock_data.get("packages", {})
-            prefix = "node_modules/"
-            for path, info in packages.items():
-                if not path.startswith(prefix):
-                    continue
-                name = path[len(prefix):]
-                # Skip nested resolutions (node_modules/x/node_modules/y) --
-                # only the top-level entry represents what a direct
-                # dependency in package.json actually resolves to.
-                if prefix in name:
-                    continue
-                version = info.get("version")
-                if version:
-                    versions[name] = version
         except Exception as e:
             print(f"    [!] Error parsing package-lock.json: {e}")
-        return versions
+            return []
+
+        packages = lock_data.get("packages", {})
+        prefix = "node_modules/"
+        results = []
+        for path, info in packages.items():
+            if not path.startswith(prefix) or not isinstance(info, dict):
+                continue
+            version = info.get("version")
+            if not version:
+                continue  # a workspace/link entry with no real resolved version
+            name = path[len(prefix):]
+            is_nested = prefix in name
+            if is_nested:
+                # e.g. "express/node_modules/qs" -> name is the LAST segment,
+                # parent is the segment right before the final "node_modules/".
+                segments = path.split(prefix)
+                # segments: ['', 'express/', 'qs'] for the example above.
+                parent_segment = segments[-2].rstrip('/') if len(segments) >= 2 else None
+                name = segments[-1]
+                introduced_by = parent_segment
+                is_direct = False
+            else:
+                introduced_by = None
+                is_direct = name in direct_deps
+            results.append({
+                "name": name,
+                "version": version,
+                "is_direct": is_direct,
+                "introduced_by": introduced_by,
+            })
+        return results
 
     def _scan_package_json(self, filepath: str):
-        """Parse Node.js package.json manifest, preferring package-lock.json's
-        actually-resolved versions over the manifest's declared ranges."""
+        """
+        Parse Node.js package.json manifest. When a package-lock.json sits
+        alongside it, scans EVERY package the lockfile actually resolved
+        (direct and transitive) instead of only package.json's own
+        dependency list -- see _load_npm_lockfile_full(). Falls back to
+        manifest-only (direct deps, declared ranges) when there's no
+        lockfile to resolve transitive packages from.
+        """
         if not os.path.exists(filepath):
             return
 
@@ -256,31 +559,46 @@ class SCAScannerModule(BaseModule):
             with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
                 data = json.load(f)
 
-            dependencies = {}
-            dependencies.update(data.get("dependencies", {}))
-            dependencies.update(data.get("devDependencies", {}))
+            direct_deps = {}
+            direct_deps.update(data.get("dependencies", {}))
+            direct_deps.update(data.get("devDependencies", {}))
 
-            lockfile_versions = self._load_npm_lockfile_versions(os.path.dirname(os.path.abspath(filepath)))
-            if lockfile_versions:
-                print(f"    [SCA Scanner] Resolved {len(lockfile_versions)} package(s) from "
-                      f"package-lock.json alongside {os.path.basename(filepath)}.")
+            manifest_dir = os.path.dirname(os.path.abspath(filepath))
+            resolved = self._load_npm_lockfile_full(manifest_dir, set(direct_deps.keys()))
 
-            for pkg_name, pkg_ver_raw in dependencies.items():
-                resolved = lockfile_versions.get(pkg_name)
-                if resolved:
-                    pkg_ver = resolved
-                else:
-                    # No lockfile, or this dependency wasn't in it (e.g. an
-                    # optional peer dep) -- fall back to the manifest's own
-                    # declared range, same as before this fix existed.
+            if resolved:
+                transitive_count = sum(1 for r in resolved if not r["is_direct"])
+                print(f"    [SCA Scanner] Resolved {len(resolved)} package(s) from "
+                      f"package-lock.json alongside {os.path.basename(filepath)} "
+                      f"({transitive_count} transitive). Querying OSV.dev in batch...")
+                self.results["total_dependencies"] += len(resolved)
+                # Bulk/batch query -- this list is routinely 1000+ packages on
+                # a real project once transitive deps are included; querying
+                # one at a time here would mean 1000+ serial HTTP round-trips
+                # for a single manifest. See _check_vulnerabilities_bulk().
+                vulns_by_index = self._check_vulnerabilities_bulk(resolved, "npm")
+                for idx, pkg in enumerate(resolved):
+                    for vuln in vulns_by_index.get(idx, []):
+                        self._log_finding(
+                            pkg["name"], pkg["version"], filepath, vuln,
+                            is_direct=pkg["is_direct"], introduced_by=pkg["introduced_by"],
+                            ecosystem="npm",
+                        )
+            else:
+                # No lockfile -- only package.json's own declared ranges are
+                # knowable; transitive dependencies can't be resolved without
+                # one, so they're not scanned in this path.
+                for pkg_name, pkg_ver_raw in direct_deps.items():
                     pkg_ver = re.sub(r'^[^\d]+', '', pkg_ver_raw)
-                if not pkg_ver:
-                    continue
-
-                self.results["total_dependencies"] += 1
-                vulns = self._check_vulnerability(pkg_name, pkg_ver, "npm")
-                for vuln in vulns:
-                    self._log_finding(pkg_name, pkg_ver, filepath, vuln)
+                    if not pkg_ver:
+                        continue
+                    self.results["total_dependencies"] += 1
+                    vulns = self._check_vulnerability(pkg_name, pkg_ver, "npm")
+                    for vuln in vulns:
+                        self._log_finding(
+                            pkg_name, pkg_ver, filepath, vuln,
+                            is_direct=True, introduced_by=None, ecosystem="npm",
+                        )
         except Exception as e:
             print(f"    [!] Error parsing package.json: {e}")
 
@@ -315,8 +633,14 @@ class SCAScannerModule(BaseModule):
                         pkg_ver = re.sub(r'^v', '', parts[2])
                         self.results["total_dependencies"] += 1
                         vulns = self._check_vulnerability(pkg_name, pkg_ver, "Go")
+                        # go.mod's own require lines are always direct
+                        # dependencies (go.sum carries the resolved transitive
+                        # closure, which this scanner doesn't parse yet).
                         for vuln in vulns:
-                            self._log_finding(pkg_name, pkg_ver, filepath, vuln)
+                            self._log_finding(
+                                pkg_name, pkg_ver, filepath, vuln,
+                                is_direct=True, introduced_by=None, ecosystem="Go",
+                            )
                 elif in_require_block:
                     # In block format: name version
                     parts = line.split()
@@ -326,7 +650,10 @@ class SCAScannerModule(BaseModule):
                         self.results["total_dependencies"] += 1
                         vulns = self._check_vulnerability(pkg_name, pkg_ver, "Go")
                         for vuln in vulns:
-                            self._log_finding(pkg_name, pkg_ver, filepath, vuln)
+                            self._log_finding(
+                                pkg_name, pkg_ver, filepath, vuln,
+                                is_direct=True, introduced_by=None, ecosystem="Go",
+                            )
         except Exception as e:
             print(f"    [!] Error parsing go.mod: {e}")
 
@@ -410,14 +737,24 @@ class SCAScannerModule(BaseModule):
             print(f"    [!] Error performing SCA Auto-Fix: {e}")
         return False
 
-    def _log_finding(self, name: str, version: str, manifest: str, vuln: dict):
+    def _log_finding(self, name: str, version: str, manifest: str, vuln: dict,
+                      is_direct: bool = True, introduced_by: str = None, ecosystem: str = None):
         """Register SCA findings inside self.results and PoC log events."""
         self.results["vulnerable_dependencies"] += 1
         finding_id = f"SCA-{vuln['cve']}-{name}"
-        
+
         abs_manifest = os.path.abspath(manifest)
         file_uri = f"file://{abs_manifest}"
-        
+
+        # Cheap import-check reachability -- see _check_reachability()'s
+        # docstring for exactly what this does and doesn't prove. Computed
+        # here (not upstream) so every caller gets it automatically instead
+        # of each _scan_*() method needing to remember to ask for it.
+        reachability = (
+            self._check_reachability(name, ecosystem, self._target_root)
+            if ecosystem else "unknown"
+        )
+
         finding_entry = {
             "library": name,
             "version": version,
@@ -425,13 +762,29 @@ class SCAScannerModule(BaseModule):
             "severity": vuln["severity"],
             "description": vuln["description"],
             "manifest_file": abs_manifest,
-            "manifest_uri": file_uri
+            "manifest_uri": file_uri,
+            "fixed_version": vuln.get("fixed_version"),
+            "is_direct": is_direct,
+            "introduced_by": introduced_by,
+            "reachability": reachability,
         }
         self.results["findings"].append(finding_entry)
-        
+
         # Format custom vulnerability category
         vuln_category = f"SCA_Vulnerability"
-        
+
+        dependency_note = (
+            f"direct dependency" if is_direct
+            else f"transitive dependency (introduced by {introduced_by})" if introduced_by
+            else "transitive dependency"
+        )
+        reachability_note = {
+            "imported": "the application imports this package",
+            "not_imported": "no import of this package was found in application source "
+                             "(does not prove it's unused -- dynamic imports/reflection evade this check)",
+            "unknown": "reachability was not checked for this ecosystem",
+        }[reachability]
+
         req_data = {
             "url": file_uri,
             "method": "SCA_SCAN",
@@ -445,11 +798,14 @@ class SCAScannerModule(BaseModule):
                 "remediation": f"Vulnerability: {vuln['cve']} ({vuln['description']})\n\nFix recommendations: Update library '{name}' to a version higher than '{version}' immediately."
             }
         }
-        
+
         self.log_poc_event(
             name=vuln_category,
             request_data=req_data,
-            success_metric=f"Third-party library [{name}=={version}] has known vulnerability [{vuln['cve']}]",
+            success_metric=(
+                f"Third-party library [{name}=={version}] has known vulnerability [{vuln['cve']}] "
+                f"({dependency_note}; {reachability_note})"
+            ),
             severity=vuln["severity"]
         )
 
@@ -523,6 +879,9 @@ class SCAScannerModule(BaseModule):
 
     def run(self) -> Dict[str, Any]:
         target_path = os.path.abspath(self.target)
+        # Stored so _scan_*() and _check_reachability() don't need target_path
+        # threaded through every call -- it's the same root for the whole run.
+        self._target_root = target_path
         print(f"    [SCA Scanner] Auditing packages in target directory: {target_path}")
         
         if not os.path.isdir(target_path):

@@ -231,7 +231,7 @@ class POCGenerator:
             # e.g. several traversal-depth payloads against one endpoint --
             # is unaffected.
             method = (req.get("method") or "").upper() if isinstance(req, dict) else ""
-            if method in ("LOCAL_SCAN", "SCA_SCAN"):
+            if method in ("LOCAL_SCAN", "SCA_SCAN", "CONTAINER_SCAN"):
                 headers = req.get("headers", {}) if isinstance(req, dict) else {}
                 instance_id = tuple(sorted(headers.items()))
             else:

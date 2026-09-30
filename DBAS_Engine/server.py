@@ -33,6 +33,7 @@ from core.auth.dependencies import SESSION_COOKIE_NAME
 from core.auth import router as auth_router
 from core.auth import domains_router
 from core.auth import github_router
+from core.auth import integrations_router
 app = FastAPI(title="DBAS Scan Backend")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -62,6 +63,7 @@ app.add_middleware(
 app.include_router(auth_router.router)
 app.include_router(domains_router.router)
 app.include_router(github_router.router)
+app.include_router(integrations_router.router)
 
 
 @app.on_event("startup")
@@ -273,6 +275,185 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
     return {"path": extract_dir, "filename": display_name}
 
 
+_PR_SEVERITY_EMOJI = {"Critical": "🔴", "High": "🟠", "Medium": "🟡", "Low": "🔵", "Info": "⚪"}
+
+
+def _format_pr_comment(findings: list, scan_failed_reason: Optional[str] = None) -> str:
+    """Markdown body for the automated PR review comment. One comment per
+    scan run (see github_integration.post_pr_comment) rather than inline
+    per-line annotations -- this reports what Code Review (SAST + SCA)
+    found on the PR's head commit, same severity/CVSS data as the
+    dashboard's own Findings page, not a separate judgment."""
+    if scan_failed_reason:
+        return (
+            "## 🛡️ DBAS Code Review\n\n"
+            f"The automated scan on this PR's head commit couldn't complete: {scan_failed_reason}\n\n"
+            "_No findings are reported below because the scan didn't finish — this is not a clean bill of health._"
+        )
+    if not findings:
+        return (
+            "## 🛡️ DBAS Code Review\n\n"
+            "No findings from static analysis or dependency auditing on this PR's head commit. "
+            "This covers known-CVE dependencies and common code-level vulnerability patterns — "
+            "it is not a substitute for a full dynamic assessment."
+        )
+    lines = [
+        "## 🛡️ DBAS Code Review",
+        "",
+        f"Found **{len(findings)}** finding(s) on this PR's head commit (static analysis + dependency audit):",
+        "",
+        "| | Finding | Severity | CVSS |",
+        "|---|---|---|---|",
+    ]
+    for f in findings:
+        sev = f.get("severity", "Info")
+        emoji = _PR_SEVERITY_EMOJI.get(sev, "⚪")
+        name = f.get("name", "Finding").replace("_", " ")
+        score = f.get("cvss_score", 0.0)
+        lines.append(f"| {emoji} | {name} | {sev} | {score} |")
+    lines += [
+        "",
+        "Full details (steps to reproduce, remediation) are in the DBAS dashboard's Findings page for this scan.",
+    ]
+    return "\n".join(lines)
+
+
+@app.post("/api/integrations/github/webhook")
+async def github_webhook(request: Request, background_tasks: BackgroundTasks):
+    """
+    Receives GitHub App webhook deliveries. Only 'pull_request' events with
+    action in (opened, synchronize, reopened) trigger anything -- every
+    other event type (and every other action on a pull_request, e.g.
+    'closed') is acknowledged but ignored.
+
+    GitHub expects a response within ~10s or it considers the delivery
+    failed; the actual scan (which can run for minutes) is handed to a
+    background task so this returns immediately. There is no scan-status
+    callback to GitHub beyond the eventual PR comment -- if the background
+    task itself crashes before posting, the PR simply gets no comment for
+    that push, which is a silent failure visible only in this server's own
+    logs. Acceptable for a v1: GitHub's own webhook delivery log (Settings
+    -> the App -> Advanced) shows every delivery DBAS received and can
+    redeliver it, which is the operator's recovery path.
+    """
+    import core.github_integration as gh
+
+    raw_body = await request.body()
+    signature = request.headers.get("X-Hub-Signature-256", "")
+    if not gh.webhook_configured():
+        # Not silently accepted: a webhook delivered to an unconfigured
+        # server is a setup problem worth surfacing in GitHub's own
+        # delivery log, not a 200 that hides it.
+        raise HTTPException(status_code=501, detail="GITHUB_WEBHOOK_SECRET is not configured on this server.")
+    if not gh.verify_webhook_signature(raw_body, signature):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature.")
+
+    event = request.headers.get("X-GitHub-Event", "")
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Malformed JSON payload.")
+
+    if event == "pull_request" and payload.get("action") in ("opened", "synchronize", "reopened"):
+        background_tasks.add_task(_run_pr_review, payload)
+
+    return {"ok": True}
+
+
+async def _run_pr_review(payload: dict) -> None:
+    """Background task: download the PR's head commit, run a Code Review
+    (SAST + SCA) scan on it via the same pipeline the dashboard's 'New Scan'
+    flow uses, then post the result as a PR comment."""
+    import core.github_integration as gh
+    from core.auth.models import GithubConnection
+    from core.auth.db import SessionLocal
+
+    try:
+        installation_id = str(payload["installation"]["id"])
+        full_name = payload["repository"]["full_name"]
+        pr_number = payload["pull_request"]["number"]
+        head_ref = payload["pull_request"]["head"]["ref"]
+    except (KeyError, TypeError):
+        print("[!] PR Review webhook: malformed pull_request payload, ignoring.")
+        return
+
+    db = SessionLocal()
+    try:
+        # installation_id isn't unique-constrained (see GithubConnection's
+        # docstring) -- if more than one DBAS user connected the same
+        # installation, the first one found stands in for "this
+        # installation is connected"; which specific user is credited
+        # doesn't affect the scan or the comment.
+        conn = db.query(GithubConnection).filter(GithubConnection.installation_id == installation_id).first()
+    finally:
+        db.close()
+    if not conn:
+        print(f"[!] PR Review webhook: installation {installation_id} isn't connected to any DBAS user, ignoring.")
+        return
+
+    try:
+        installation_token = gh.get_installation_token(installation_id)
+    except gh.GithubIntegrationError as e:
+        print(f"[!] PR Review webhook: couldn't mint installation token for {full_name}#{pr_number}: {e}")
+        return
+
+    upload_id = str(uuid.uuid4())
+    dest_dir = os.path.join(UPLOADS_DIR, upload_id)
+    extract_dir = os.path.join(dest_dir, "codebase")
+    os.makedirs(extract_dir, exist_ok=True)
+
+    try:
+        gh.download_and_extract_repo(installation_token, full_name, head_ref, extract_dir)
+    except gh.GithubIntegrationError as e:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        try:
+            gh.post_pr_comment(installation_token, full_name, pr_number, _format_pr_comment([], scan_failed_reason=str(e)))
+        except gh.GithubIntegrationError:
+            pass
+        return
+
+    scan_id = str(uuid.uuid4())
+    scans[scan_id] = ScanState(scan_id=scan_id)
+    scans[scan_id].target = extract_dir
+    scans[scan_id].operator = f"GitHub PR #{pr_number}"
+    scans[scan_id].scope = f"{full_name}@{head_ref}"
+    req = ScanStartRequest(
+        target=extract_dir, scan_mode="SAST",
+        modules=["Codebase Scanner", "SCA Dependency Scanner"],
+        codebase_filename=f"{full_name}#{pr_number}@{head_ref}",
+    )
+    await run_scan_task(req, scan_id)
+
+    state = scans.get(scan_id)
+    if not state or state.status != "completed":
+        error = state.error if state else "scan state was lost"
+        try:
+            gh.post_pr_comment(installation_token, full_name, pr_number, _format_pr_comment([], scan_failed_reason=str(error)))
+        except gh.GithubIntegrationError as e:
+            print(f"[!] PR Review webhook: scan failed AND comment post failed for {full_name}#{pr_number}: {e}")
+        return
+
+    # Read the grouped findings back from the report this scan just wrote --
+    # same source /api/scan/history/{scan_id} itself reads from, so the PR
+    # comment and the dashboard never disagree about what this scan found.
+    findings = []
+    try:
+        history_file = "reports/history_db.json"
+        if os.path.exists(history_file):
+            with open(history_file, "r") as f:
+                history = json.load(f)
+            entry = next((h for h in history if h.get("scan_id") == scan_id), None)
+            if entry:
+                findings = entry.get("findings", [])
+    except Exception as e:
+        print(f"[!] PR Review webhook: couldn't read back findings for {full_name}#{pr_number}: {e}")
+
+    try:
+        gh.post_pr_comment(installation_token, full_name, pr_number, _format_pr_comment(findings))
+    except gh.GithubIntegrationError as e:
+        print(f"[!] PR Review webhook: comment post failed for {full_name}#{pr_number}: {e}")
+
+
 # Active scan state
 
 
@@ -461,7 +642,11 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         mods = req.modules
         is_codebase = req.scan_mode == "SAST" or os.path.isdir(req.target)
 
-        if is_codebase:
+        if req.scan_mode == "CONTAINER":
+            from modules.container_scanner import ContainerScannerModule
+            engine.register_module(ContainerScannerModule(req.target, config))
+            target_state.modules = [{"name": "Container Scanner", "status": "Running", "progress": 0}]
+        elif is_codebase:
             from modules.codebase_scanner import CodebaseScannerModule
             from modules.sca_scanner import SCAScannerModule
             sast_map = {
@@ -624,7 +809,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         def _instance_id(poc):
             req_data = poc.get("request_data", {}) if isinstance(poc.get("request_data"), dict) else {}
             method = (req_data.get("method") or "").upper()
-            if method in ("LOCAL_SCAN", "SCA_SCAN"):
+            if method in ("LOCAL_SCAN", "SCA_SCAN", "CONTAINER_SCAN"):
                 headers = req_data.get("headers", {}) if isinstance(req_data, dict) else {}
                 return tuple(sorted(headers.items()))
             return ""
@@ -684,10 +869,60 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         target_state.status = "completed"
         target_state.progress = 100
         target_state.logs.append("[✓] DBAS Audit Complete.")
+        await _notify_scan_completed(req.target, scan_id)
     except Exception as e:
         target_state.status = "failed"
         target_state.error = str(e)
         target_state.logs.append(f"[!] Error: {str(e)}")
+
+
+async def _notify_scan_completed(target: str, scan_id: str) -> None:
+    """Fires every active NotificationIntegration whose min_severity this
+    scan's result meets. Reads the executive summary back from the report
+    this scan just wrote to disk -- run_scan_task itself never sees the
+    orchestrator's internal exec_summary dict, only engine.execute()'s raw
+    results/pocs, so this is the same read-back-from-history pattern
+    _run_pr_review and /api/supply-chain already use. Failures here (a
+    broken webhook, DB error) are logged and swallowed, never raised --
+    a notification failing must never make the scan itself look failed."""
+    try:
+        history_file = "reports/history_db.json"
+        if not os.path.exists(history_file):
+            return
+        with open(history_file, "r") as f:
+            history = json.load(f)
+        entry = next((h for h in history if h.get("scan_id") == scan_id), None)
+        if not entry:
+            return
+        summary = entry.get("summary") or {}
+        risk_rating = summary.get("risk_rating", "INFO")
+
+        from core.auth.models import NotificationIntegration
+        from core.auth.db import SessionLocal
+        from core import notifications
+
+        dashboard_url = os.getenv("DBAS_FRONTEND_URL", "http://localhost:8443")
+        db = SessionLocal()
+        try:
+            integrations = db.query(NotificationIntegration).filter(NotificationIntegration.active == True).all()  # noqa: E712
+            for integration in integrations:
+                if not integration.meets_threshold(risk_rating.capitalize()):
+                    continue
+                try:
+                    notifications.send(integration.type, integration.url, target, scan_id, summary, dashboard_url)
+                    integration.last_status = "success"
+                    integration.last_error = None
+                except notifications.NotificationError as e:
+                    integration.last_status = "failed"
+                    integration.last_error = str(e)
+                    print(f"[!] Notification failed for integration '{integration.name}': {e}")
+                from datetime import datetime, timezone
+                integration.last_triggered_at = datetime.now(timezone.utc)
+            db.commit()
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"[!] _notify_scan_completed failed unexpectedly (scan itself is unaffected): {e}")
 
 
 @app.post("/api/scan/start", dependencies=[Depends(verify_api_key)])
@@ -704,7 +939,11 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
     # codebase scan (SAST) doesn't touch a network target, same exemption
     # cli.py makes for --sast-update/--sast-ignore.
     authorization = None
-    is_codebase_target = req.scan_mode == "SAST" or os.path.isdir(req.target)
+    # A CONTAINER scan's target is an image reference (e.g. "nginx:1.25"),
+    # not a live network endpoint -- trivy pulls/inspects the image itself,
+    # nothing is sent to it. Same exemption as SAST: there's no "target" to
+    # get domain-ownership or engagement sign-off for.
+    is_codebase_target = req.scan_mode in ("SAST", "CONTAINER") or os.path.isdir(req.target)
     if not is_codebase_target:
         from core.authorization import (
             load_authorization_file, make_self_declared, make_domain_verified,
@@ -1425,6 +1664,90 @@ def get_discovered_assets():
             }
 
     return {"assets": sorted(assets_by_url.values(), key=lambda a: (urlparse(a["url"]).netloc, a["url"]))}
+
+
+@app.get("/api/supply-chain", dependencies=[Depends(verify_api_key)])
+def get_supply_chain_findings():
+    """Aggregated dependency-vulnerability inventory across every scan's SCA
+    Dependency Scanner results. Same pattern as /api/assets: the summarized
+    finding list in history_db.json/report["findings"] only carries a name,
+    module, and CVSS score per finding -- the scanner's actual per-package
+    data (installed/fixed version, manifest path, direct vs. transitive,
+    reachability) only exists in each scan's full report["results"] on disk,
+    so it's read from there and de-duplicated by (cve, library, manifest
+    path), keeping the most recent scan's sighting of each."""
+    history_file = "reports/history_db.json"
+    if not os.path.exists(history_file):
+        return {"dependencies": []}
+    try:
+        with open(history_file, "r") as f:
+            history = json.load(f)
+    except Exception:
+        return {"dependencies": []}
+
+    deps_by_key: Dict[str, Dict[str, Any]] = {}
+    for entry in history:
+        report_pdf = entry.get("report_pdf")
+        if not report_pdf:
+            continue
+        json_path = os.path.join("reports", report_pdf.replace(".pdf", ".json"))
+        if not os.path.exists(json_path):
+            continue
+        try:
+            with open(json_path, "r") as f:
+                report = json.load(f)
+        except Exception:
+            continue
+
+        # SCAScannerModule's own display_name property says "SCA Dependency
+        # Scanner", but orchestrator.py derives the actual results dict key
+        # from the class name (_class_to_display_name), which gives "SCA
+        # Scanner" for SCAScannerModule -- confirmed against a real report
+        # file. The two names diverge for this one module; the log-tracking
+        # code a few hundred lines up already has to account for the same
+        # mismatch.
+        sca_result = report.get("results", {}).get("SCA Scanner")
+        if not isinstance(sca_result, dict):
+            continue
+        findings = sca_result.get("findings", [])
+        if not isinstance(findings, list):
+            continue
+
+        last_seen = entry.get("timestamp", "")
+        for f in findings:
+            if not isinstance(f, dict):
+                continue
+            library = f.get("library")
+            cve = f.get("cve")
+            manifest_file = f.get("manifest_file", "")
+            if not library or not cve:
+                continue
+            key = f"{cve}::{library}::{manifest_file}"
+            existing = deps_by_key.get(key)
+            if existing and existing["last_seen"] >= last_seen:
+                continue
+            deps_by_key[key] = {
+                "library": library,
+                "version": f.get("version", ""),
+                "cve": cve,
+                "severity": f.get("severity", "Info"),
+                "description": f.get("description", ""),
+                "manifest_file": manifest_file,
+                "fixed_version": f.get("fixed_version"),
+                "is_direct": f.get("is_direct", True),
+                "introduced_by": f.get("introduced_by"),
+                "reachability": f.get("reachability", "unknown"),
+                "scan_id": entry.get("scan_id", ""),
+                "scan_target": entry.get("target", ""),
+                "last_seen": last_seen,
+            }
+
+    severity_rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Info": 4}
+    deps = sorted(
+        deps_by_key.values(),
+        key=lambda d: (severity_rank.get(d["severity"], 5), d["library"]),
+    )
+    return {"dependencies": deps}
 
 
 @app.post("/api/sast/triage", dependencies=[Depends(verify_api_key)])

@@ -1,0 +1,30 @@
+# Secrets -- never commit
+.env
+*.pem
+.authorization_signing_key
+.jwt_signing_key
+
+# Generated scan output -- large, per-run, and historically has carried
+# operator-supplied secrets (API keys/session cookies) embedded in request
+# evidence. Never publish.
+reports/
+poc_outputs/
+missions/
+.dbas_resume/
+uploads/
+audit_log/audit.jsonl
+audit_log/.audit.lock
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+.DS_Store
+
+# Old ad-hoc dev scratch files, not part of the product
+report_2026-*.txt
+test_bot.py
+test_target.py

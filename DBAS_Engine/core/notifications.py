@@ -1,0 +1,76 @@
+"""
+Sends a scan-completion notification to every active NotificationIntegration
+whose min_severity threshold the scan's actual result meets. Two payload
+shapes: 'slack' (Slack incoming-webhook blocks) and 'webhook' (a plain JSON
+body for anything else). See core/auth/models.py's NotificationIntegration
+docstring for why these two, not more, exist right now.
+"""
+import requests
+
+_REQUEST_TIMEOUT = 10
+
+_SEVERITY_EMOJI = {"Critical": "🔴", "High": "🟠", "Medium": "🟡", "Low": "🔵", "Info": "⚪"}
+
+
+class NotificationError(Exception):
+    pass
+
+
+def _slack_payload(target: str, scan_id: str, summary: dict, dashboard_url: str) -> dict:
+    risk = summary.get("risk_rating", "INFO")
+    total = summary.get("total_findings", 0)
+    emoji = _SEVERITY_EMOJI.get(risk.capitalize(), "⚪")
+    counts_line = " · ".join(
+        f"{summary.get(k, 0)} {k}" for k in ("critical", "high", "medium", "low") if summary.get(k, 0) > 0
+    ) or "no findings"
+    return {
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"{emoji} *DBAS scan complete* — `{target}`\n"
+                            f"Risk: *{risk}* · {total} finding(s) ({counts_line})",
+                },
+            },
+            {
+                "type": "context",
+                "elements": [{"type": "mrkdwn", "text": f"<{dashboard_url}/scan/{scan_id}/report|View full report>"}],
+            },
+        ]
+    }
+
+
+def _webhook_payload(target: str, scan_id: str, summary: dict, dashboard_url: str) -> dict:
+    return {
+        "event": "scan.completed",
+        "target": target,
+        "scan_id": scan_id,
+        "risk_rating": summary.get("risk_rating"),
+        "total_findings": summary.get("total_findings", 0),
+        "critical": summary.get("critical", 0),
+        "high": summary.get("high", 0),
+        "medium": summary.get("medium", 0),
+        "low": summary.get("low", 0),
+        "report_url": f"{dashboard_url}/scan/{scan_id}/report",
+    }
+
+
+def build_payload(integration_type: str, target: str, scan_id: str, summary: dict, dashboard_url: str) -> dict:
+    if integration_type == "slack":
+        return _slack_payload(target, scan_id, summary, dashboard_url)
+    return _webhook_payload(target, scan_id, summary, dashboard_url)
+
+
+def send(integration_type: str, url: str, target: str, scan_id: str, summary: dict, dashboard_url: str) -> None:
+    """POSTs the notification. Raises NotificationError on any failure
+    (bad URL, non-2xx response, timeout) -- the caller is responsible for
+    recording that on the integration row (last_status/last_error) rather
+    than this function silently swallowing it, so a broken webhook is
+    visible in the Integrations page instead of just quietly never firing."""
+    payload = build_payload(integration_type, target, scan_id, summary, dashboard_url)
+    try:
+        resp = requests.post(url, json=payload, timeout=_REQUEST_TIMEOUT)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise NotificationError(str(e))

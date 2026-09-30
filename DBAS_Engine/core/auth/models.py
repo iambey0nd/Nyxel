@@ -170,3 +170,62 @@ class GithubConnection(Base):
             "repository_selection": self.repository_selection,
             "connected_at": self.connected_at.isoformat() if self.connected_at else None,
         }
+
+
+_SEVERITY_ORDER = ("Info", "Low", "Medium", "High", "Critical")
+
+
+class NotificationIntegration(Base):
+    """
+    A webhook DBAS posts a message to when a scan completes, if that scan's
+    highest severity finding meets min_severity. Two flavors share this one
+    table rather than separate models: 'slack' (Slack's incoming-webhook
+    payload shape) and 'webhook' (a plain JSON POST for anything else --
+    Jira automation rules, Microsoft Teams, a custom receiver, etc. can all
+    consume a generic payload without DBAS needing to speak their specific
+    API). No email integration yet -- this codebase has no SMTP/email-
+    provider config anywhere to build on, which is a meaningfully bigger
+    addition than "POST to a URL"; left for later rather than half-built
+    here.
+
+    Visible to and triggered for every user, not scoped to whoever created
+    it -- this is a small-team tool where a Slack channel or webhook
+    receiver is typically shared infrastructure ("the security channel"),
+    not a personal notification preference. user_id is kept only to know
+    who to credit/contact about a given integration, matching the pattern
+    GithubConnection already uses.
+    """
+    __tablename__ = "notification_integrations"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    user = relationship("User")
+    type = Column(String, nullable=False)  # "slack" | "webhook"
+    name = Column(String, nullable=False)  # operator-chosen label, e.g. "Security channel"
+    url = Column(String, nullable=False)
+    min_severity = Column(String, nullable=False, default="Info")  # one of _SEVERITY_ORDER
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_triggered_at = Column(DateTime(timezone=True), nullable=True)
+    last_status = Column(String, nullable=True)  # "success" | "failed" | None (never triggered)
+    last_error = Column(String, nullable=True)
+
+    def meets_threshold(self, severity: str) -> bool:
+        try:
+            return _SEVERITY_ORDER.index(severity) >= _SEVERITY_ORDER.index(self.min_severity)
+        except ValueError:
+            return True  # an unrecognized severity label fails open (notify) rather than silently never firing
+
+    def to_public_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "name": self.name,
+            "url": self.url,
+            "min_severity": self.min_severity,
+            "active": self.active,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "last_triggered_at": self.last_triggered_at.isoformat() if self.last_triggered_at else None,
+            "last_status": self.last_status,
+            "last_error": self.last_error,
+        }

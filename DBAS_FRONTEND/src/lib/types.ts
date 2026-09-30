@@ -25,7 +25,7 @@ export interface ScanStartRequest {
   protected_url?: string
   logout_url?: string
   intelligent_mode?: boolean
-  scan_mode?: 'DAST' | 'SAST'
+  scan_mode?: 'DAST' | 'SAST' | 'CONTAINER'
   modules?: string[]
   authorization_path?: string
   confirm_authorized?: string
@@ -216,6 +216,24 @@ export interface DiscoveredAsset {
   last_seen: string
 }
 
+export type Reachability = 'imported' | 'not_imported' | 'unknown'
+
+export interface SupplyChainDependency {
+  library: string
+  version: string
+  cve: string
+  severity: Severity | string
+  description: string
+  manifest_file: string
+  fixed_version: string | null
+  is_direct: boolean
+  introduced_by: string | null
+  reachability: Reachability
+  scan_id: string
+  scan_target: string
+  last_seen: string
+}
+
 export interface ModuleInfo {
   name: string
   description: string
@@ -396,10 +414,26 @@ export interface GithubConnectionInfo {
   connected_at: string
 }
 
+export type NotificationIntegrationType = 'slack' | 'webhook'
+
+export interface NotificationIntegrationEntry {
+  id: string
+  type: NotificationIntegrationType
+  name: string
+  url: string
+  min_severity: Severity
+  active: boolean
+  created_at: string
+  last_triggered_at: string | null
+  last_status: 'success' | 'failed' | null
+  last_error: string | null
+}
+
 export interface GithubStatus {
   configured: boolean
   connected: boolean
   connection: GithubConnectionInfo | null
+  webhook_configured: boolean
 }
 
 export interface GithubRepo {

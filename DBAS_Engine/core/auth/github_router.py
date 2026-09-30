@@ -34,6 +34,11 @@ def github_status(user: User = Depends(get_current_user), db: Session = Depends(
         "configured": gh.is_configured(),
         "connected": conn is not None,
         "connection": conn.to_public_dict() if conn else None,
+        # PR Reviews needs GITHUB_WEBHOOK_SECRET set separately from the
+        # base App credentials -- repo import/Code Review works without it,
+        # so this is reported distinctly rather than folded into
+        # "configured" above.
+        "webhook_configured": gh.webhook_configured(),
     }
 
 

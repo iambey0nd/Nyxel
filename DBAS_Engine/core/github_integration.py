@@ -1,6 +1,8 @@
 """
-GitHub App integration: install DBAS onto specific repos, list them, and
-import one as a Code Review (SAST) scan target.
+GitHub App integration: install DBAS onto specific repos, list them,
+import one as a Code Review (SAST) scan target, and (PR Reviews) run an
+automated scan on every push to a pull request and post the result as a
+PR comment.
 
 Built on a GitHub APP installation, not an OAuth App user token -- see
 core/auth/models.py's GithubConnection docstring for why: an OAuth App's
@@ -17,9 +19,26 @@ Register one at https://github.com/settings/apps/new:
   Homepage URL:  http://localhost:8000
   Setup URL:     http://localhost:8000/api/integrations/github/callback
                  (check "Redirect on update" too)
-  Webhook:       uncheck "Active" -- DBAS doesn't need installation webhooks
+  Webhook:       check "Active". Webhook URL:
+                 http://localhost:8000/api/integrations/github/webhook
+                 (needs to be reachable FROM GitHub's servers -- a plain
+                 localhost URL only works if you tunnel it, e.g. with
+                 `ngrok http 8000` or `smee.io`, and use the tunnel's
+                 public URL here instead. Generate a random secret
+                 (`openssl rand -hex 32`), paste it into "Webhook secret",
+                 and set the SAME value as GITHUB_WEBHOOK_SECRET below --
+                 this is what lets DBAS verify a delivery actually came
+                 from GitHub. Skip this whole Webhook section entirely if
+                 you only want repo-import (Code Review) and don't need
+                 PR Reviews -- everything else in this file works fine
+                 with it left off.
+  Subscribe to events: check "Pull request" (needed for PR Reviews; skip
+                 if you left the webhook off).
   Permissions:   Repository permissions -> Contents: Read-only,
-                 Metadata: Read-only (that's all a source-code scanner needs)
+                 Metadata: Read-only (source-code scanning), Pull requests:
+                 Read & write (PR Reviews posts a comment -- skip this one
+                 permission if you don't want that and only need repo
+                 import).
   Where can this GitHub App be installed: Only on this account, unless
     you specifically want other GitHub accounts/orgs to be able to
     install it too.
@@ -35,14 +54,31 @@ generate + download a private key (.pem file). Configure via:
   GITHUB_APP_PRIVATE_KEY         -- alternative: the PEM content itself,
                                     inline, if a file path isn't practical
                                     for your deployment
+  GITHUB_WEBHOOK_SECRET          -- the same secret entered on the App's
+                                    "Webhook secret" field above. Required
+                                    for PR Reviews only; repo import/Code
+                                    Review works without it.
+
+If you already have a GitHub App registered from before PR Reviews
+existed, it still works exactly as before -- nothing about the existing
+install/callback/repo-import flow changed. To add PR Reviews to it, go
+back to the App's settings page and add the Webhook + "Pull requests:
+Read & write" permission described above (existing installations pick up
+an expanded permission automatically; installed accounts just see a
+"review requested" prompt on their next visit to GitHub).
 
 The install flow works fine for local/offline dev with a localhost Setup
 URL for the same reason the earlier OAuth flow did: GitHub redirects the
 user's own browser back to it, GitHub's servers never need to reach us.
-Only the server-to-server calls DBAS itself makes TO GitHub (minting an
-installation token, listing repos, downloading a tarball) need outbound
-internet access.
+The webhook is different -- GitHub's servers must be able to reach the
+Webhook URL directly, which a plain localhost address never satisfies
+from the outside (see the tunnel note above). Every other server-to-server
+call DBAS itself makes TO GitHub (minting an installation token, listing
+repos, downloading a tarball, posting a PR comment) only needs outbound
+internet access, same as before.
 """
+import hashlib
+import hmac
 import os
 import secrets
 import tarfile
@@ -57,6 +93,7 @@ GITHUB_APP_ID = os.getenv("GITHUB_APP_ID", "")
 GITHUB_APP_SLUG = os.getenv("GITHUB_APP_SLUG", "")
 _PRIVATE_KEY_PATH = os.getenv("GITHUB_APP_PRIVATE_KEY_PATH", "")
 _PRIVATE_KEY_INLINE = os.getenv("GITHUB_APP_PRIVATE_KEY", "")
+_WEBHOOK_SECRET = os.getenv("GITHUB_WEBHOOK_SECRET", "")
 
 _REQUEST_TIMEOUT = 15
 _JWT_LIFETIME_SECONDS = 540  # GitHub caps this at 600s; stay comfortably under
@@ -262,3 +299,47 @@ def download_and_extract_repo(installation_token: str, full_name: str, branch: s
     finally:
         if os.path.exists(tmp_tarball):
             os.remove(tmp_tarball)
+
+
+# ── PR Reviews: webhook receipt + comment posting ────────────────────────
+
+def webhook_configured() -> bool:
+    return bool(_WEBHOOK_SECRET)
+
+
+def verify_webhook_signature(raw_body: bytes, signature_header: str) -> bool:
+    """
+    Validates GitHub's X-Hub-Signature-256 header against GITHUB_WEBHOOK_SECRET
+    (set on the App's own "Webhook secret" field when the operator enables
+    delivery -- see this module's registration docstring, which currently
+    tells the operator to leave the webhook OFF, since nothing consumed one
+    until this feature). Without this check, anyone who discovers the
+    webhook URL could POST a forged 'pull_request' payload and trigger a
+    scan + PR comment as this installation. Uses hmac.compare_digest
+    (constant-time) rather than == to avoid a timing side-channel on the
+    comparison itself.
+    """
+    if not _WEBHOOK_SECRET or not signature_header.startswith("sha256="):
+        return False
+    expected = "sha256=" + hmac.new(_WEBHOOK_SECRET.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature_header)
+
+
+def post_pr_comment(installation_token: str, full_name: str, pr_number: int, body: str) -> None:
+    """Posts (or updates) a single issue-style comment on a pull request --
+    the same endpoint GitHub uses for both issues and PRs, since a PR is an
+    issue under the hood. One comment per scan run, not an inline review
+    (inline comments need per-line diff positions this v1 doesn't compute),
+    posted fresh each time rather than edited in place -- simplest correct
+    behavior, and it leaves a visible history of each push's result on the
+    PR timeline instead of silently overwriting the previous run's."""
+    try:
+        resp = requests.post(
+            f"https://api.github.com/repos/{full_name}/issues/{pr_number}/comments",
+            headers={"Authorization": f"Bearer {installation_token}", "Accept": "application/vnd.github+json"},
+            json={"body": body},
+            timeout=_REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise GithubIntegrationError(f"Failed to post PR comment on {full_name}#{pr_number}: {e}")

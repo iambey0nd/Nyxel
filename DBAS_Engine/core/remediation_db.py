@@ -578,6 +578,22 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Container_OS_Package_Vulnerability": {
+        "title": "Rebuild the Image with Patched OS Packages",
+        "business_impact": "The running container inherits every publicly known vulnerability in this OS package version — since it's baked into the image rather than the application's own code, it stays exploitable on every container started from this image until the image itself is rebuilt, regardless of what the application does at runtime.",
+        "steps": [
+            "Identify the vulnerable OS package and its installed version from the finding.",
+            "Rebuild the image from an updated base image (e.g. a newer Alpine/Debian tag) or re-run the package manager update (apk upgrade / apt-get upgrade) as part of the Dockerfile build, not the running container.",
+            "Pin the base image to a digest and re-scan after rebuilding to confirm the fix landed.",
+            "Add a container image scan (e.g. this module, or trivy directly) as a CI gate so a newly-disclosed OS CVE in the base image fails the build before it ships.",
+        ],
+        "references": [
+            "OWASP Top 10: A06:2021-Vulnerable and Outdated Components",
+            "CWE-1104: Use of Unmaintained Third-Party Components",
+            "Trivy documentation: https://trivy.dev",
+        ]
+    },
+
     "CORS_Misconfiguration": {
         "title": "Enforce a Strict, Explicit CORS Allowlist",
         "business_impact": "A permissive cross-origin policy lets a malicious website, visited by a logged-in user in another tab, make authenticated requests to this application on the victim's behalf and read the response — effectively letting any site on the internet act as the victim and exfiltrate their data.",
