@@ -22,6 +22,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import json
 import os
+import re
 import shutil
 import tempfile
 
@@ -269,6 +270,7 @@ class TestSessionAuditor(unittest.TestCase):
             "username_field": "username", "password_field": "password",
             "protected_url": f"{base_url}/session/protected",
             "logout_url": f"{base_url}/session/logout",
+            "crawled_pages_list": [{"url": f"{base_url}/session/login", "forms": []}],
         }
 
     def test_flags_fixation_and_replay_on_vulnerable_app(self):
@@ -316,14 +318,15 @@ class TestFairnessTester(unittest.TestCase):
     cases apart under concurrent legit + attack traffic.
     """
 
-    def _config(self):
+    def _config(self, url: str):
         return {"username": "testuser", "password": "testpass",
-                "username_field": "username", "password_field": "password"}
+                "username_field": "username", "password_field": "password",
+                "crawled_pages_list": [{"url": f"{url}/fairness/login", "forms": []}]}
 
     def test_flags_false_negative_bypass_when_target_accepts_anything(self):
         srv, url = start_vuln_app()
         try:
-            module = FairnessTesterModule(f"{url}/fairness/login", self._config())
+            module = FairnessTesterModule(f"{url}/fairness/login", self._config(url))
             module.run()
             self.assertIn("False_Negative_Bypass", [e["name"] for e in module.poc_events])
             self.assertLess(module.results["fairness_score"], 100)
@@ -334,7 +337,7 @@ class TestFairnessTester(unittest.TestCase):
     def test_no_false_positive_when_target_validates_correctly(self):
         srv, url = start_fixed_app()
         try:
-            module = FairnessTesterModule(f"{url}/fairness/login", self._config())
+            module = FairnessTesterModule(f"{url}/fairness/login", self._config(url))
             module.run()
             self.assertEqual(module.poc_events, [])
             self.assertEqual(module.results["fairness_score"], 100)
@@ -377,8 +380,13 @@ class TestRainbowTester(unittest.TestCase):
 
 
 class TestSCAScanner(unittest.TestCase):
-    """SCA Scanner needs no network -- it audits manifest files on disk
-    against DBAS's local known-CVE database."""
+    """SCA Scanner queries OSV.dev live for the real vulnerability set of a
+    pinned version, falling back to a small local table only when OSV is
+    unreachable -- so this test needs network access, and must not pin an
+    exact CVE id/ordering, since OSV's live dataset for a given package
+    version grows over time as new disclosures land (confirmed in practice:
+    requests==2.25.0 had 1 known CVE when this test was written and has 8
+    today, in a different id order than before)."""
 
     def test_flags_known_vulnerable_pinned_version(self):
         d = tempfile.mkdtemp()
@@ -388,15 +396,27 @@ class TestSCAScanner(unittest.TestCase):
             module = SCAScannerModule(d, {})
             module.run()
             self.assertTrue(module.poc_events)
-            self.assertIn("CVE-2023-32681", module.poc_events[0]["success_metric"])
+            self.assertTrue(
+                any(re.search(r"CVE-\d{4}-\d+", e["success_metric"]) for e in module.poc_events),
+                f"No CVE id found in any poc_event: {[e['success_metric'] for e in module.poc_events]}",
+            )
         finally:
             shutil.rmtree(d)
 
     def test_no_finding_for_patched_version(self):
+        # A real, actively-maintained package is not a durable choice here --
+        # confirmed in practice: every "requests" release up to the current
+        # latest (2.32.6) still carries at least one open, unfixed OSV
+        # advisory today, so "pin the current latest version" just goes
+        # stale again the next time a new one is disclosed. A package name
+        # that doesn't exist in any registry deterministically has zero OSV
+        # and zero local-table results regardless of when this test runs,
+        # which is what "no false positive on an unaffected dependency"
+        # actually needs to assert.
         d = tempfile.mkdtemp()
         try:
             with open(os.path.join(d, "requirements.txt"), "w") as f:
-                f.write("requests==2.32.3\n")
+                f.write("dbas-test-nonexistent-package-zzz==1.0.0\n")
             module = SCAScannerModule(d, {})
             module.run()
             self.assertEqual(module.poc_events, [])
@@ -586,7 +606,8 @@ class TestDictionaryAttack(unittest.TestCase):
         srv, url = start_vuln_app()
         try:
             module = DictionaryAttackWrapperModule(f"{url}/dict/login",
-                                                    {"username": "admin", "dict_attack_max_passwords": 10})
+                                                    {"username": "admin", "dict_attack_max_passwords": 10,
+                                                     "crawled_pages_list": [{"url": f"{url}/dict/login", "forms": []}]})
             module.run()
             self.assertEqual(module.results["found_password"], "password")
             self.assertIn("Dictionary_Attack", [e["name"] for e in module.poc_events])
@@ -598,7 +619,8 @@ class TestDictionaryAttack(unittest.TestCase):
         srv, url = start_fixed_app()
         try:
             module = DictionaryAttackWrapperModule(f"{url}/dict/login",
-                                                    {"username": "admin", "dict_attack_max_passwords": 10})
+                                                    {"username": "admin", "dict_attack_max_passwords": 10,
+                                                     "crawled_pages_list": [{"url": f"{url}/dict/login", "forms": []}]})
             module.run()
             self.assertIsNone(module.results["found_password"])
             self.assertEqual(module.poc_events, [])
