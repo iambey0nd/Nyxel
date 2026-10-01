@@ -25,7 +25,7 @@ export interface ScanStartRequest {
   protected_url?: string
   logout_url?: string
   intelligent_mode?: boolean
-  scan_mode?: 'DAST' | 'SAST' | 'CONTAINER'
+  scan_mode?: 'DAST' | 'SAST' | 'CONTAINER' | 'NETWORK'
   modules?: string[]
   authorization_path?: string
   confirm_authorized?: string

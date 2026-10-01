@@ -12,6 +12,7 @@ import { FindingsPage } from './pages/FindingsPage'
 import { PRReviewsPage } from './pages/PRReviewsPage'
 import { IntegrationsPage } from './pages/IntegrationsPage'
 import { ContainersPage } from './pages/ContainersPage'
+import { NetworksPage } from './pages/NetworksPage'
 import { ChatPage } from './pages/ChatPage'
 import { DomainsPage } from './pages/DomainsPage'
 import { RepositoriesPage } from './pages/RepositoriesPage'
@@ -64,6 +65,7 @@ export default function App() {
             <Route path="/knowledge" element={<ProtectedRoute><KnowledgePage /></ProtectedRoute>} />
             <Route path="/integrations" element={<ProtectedRoute><IntegrationsPage /></ProtectedRoute>} />
             <Route path="/containers" element={<ProtectedRoute><ContainersPage /></ProtectedRoute>} />
+            <Route path="/networks" element={<ProtectedRoute><NetworksPage /></ProtectedRoute>} />
             <Route path="/developers" element={<ProtectedRoute><DevelopersPage /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
             <Route path="/scan/new" element={<ProtectedRoute requireRole={['admin', 'analyst']}><ScanTypePage /></ProtectedRoute>} />

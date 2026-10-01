@@ -646,6 +646,10 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
             from modules.container_scanner import ContainerScannerModule
             engine.register_module(ContainerScannerModule(req.target, config))
             target_state.modules = [{"name": "Container Scanner", "status": "Running", "progress": 0}]
+        elif req.scan_mode == "NETWORK":
+            from modules.network_scanner import NetworkScannerModule
+            engine.register_module(NetworkScannerModule(req.target, config))
+            target_state.modules = [{"name": "Network Scanner", "status": "Running", "progress": 0}]
         elif is_codebase:
             from modules.codebase_scanner import CodebaseScannerModule
             from modules.sca_scanner import SCAScannerModule
@@ -809,7 +813,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         def _instance_id(poc):
             req_data = poc.get("request_data", {}) if isinstance(poc.get("request_data"), dict) else {}
             method = (req_data.get("method") or "").upper()
-            if method in ("LOCAL_SCAN", "SCA_SCAN", "CONTAINER_SCAN"):
+            if method in ("LOCAL_SCAN", "SCA_SCAN", "CONTAINER_SCAN", "NETWORK_SCAN"):
                 headers = req_data.get("headers", {}) if isinstance(req_data, dict) else {}
                 return tuple(sorted(headers.items()))
             return ""

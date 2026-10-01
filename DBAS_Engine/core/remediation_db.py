@@ -594,6 +594,23 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Network_Exposed_Service": {
+        "title": "Restrict Network Access to Sensitive Services",
+        "business_impact": "A service with no authentication by default, plaintext credentials, or remote administrative access reachable directly from any network that can route to this host is routinely found by mass internet-wide scanning within hours of exposure -- this isn't a targeted-attacker-only risk, it's actively and automatically exploited at scale.",
+        "steps": [
+            "Identify the exposed service and port from the finding, and confirm whether it genuinely needs to be reachable from outside a trusted network at all.",
+            "If not, close it at the firewall/security-group level so only specific trusted source IPs (or no external source at all) can reach it.",
+            "If remote access is genuinely required, put it behind a VPN or bastion/jump host instead of exposing the service port directly.",
+            "Where the service supports it, enable authentication (many of the services in this category, e.g. Redis/MongoDB/Elasticsearch, ship with none by default) and disable any default/anonymous accounts.",
+            "Re-scan after applying the fix to confirm the port is no longer reachable from outside the intended network.",
+        ],
+        "references": [
+            "OWASP Top 10: A05:2021-Security Misconfiguration",
+            "CWE-306: Missing Authentication for Critical Function",
+            "Nmap Security Scanner documentation: https://nmap.org/book/",
+        ]
+    },
+
     "CORS_Misconfiguration": {
         "title": "Enforce a Strict, Explicit CORS Allowlist",
         "business_impact": "A permissive cross-origin policy lets a malicious website, visited by a logged-in user in another tab, make authenticated requests to this application on the victim's behalf and read the response — effectively letting any site on the internet act as the victim and exfiltrate their data.",

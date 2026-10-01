@@ -317,6 +317,13 @@ CVSS_DATABASE = {
         "cwe": "CWE-1104",
         "description": "Known-vulnerable OS package baked into a container image"
     },
+    "Network_Exposed_Service": {
+        "score": 8.1,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-306",
+        "description": "A service that carries no authentication by default, transmits credentials in plaintext, or grants remote administrative access is directly reachable"
+    },
 
     # CORS
     "CORS_Misconfiguration": {

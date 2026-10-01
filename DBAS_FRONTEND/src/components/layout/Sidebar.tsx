@@ -52,7 +52,7 @@ const GROUPS: NavItem[][] = [
     { to: '/repositories', label: 'Repositories', icon: GitBranch },
     { to: '/domains', label: 'Domains', icon: Globe },
     { to: '/asset-discovery', label: 'Asset Discovery', icon: Radar },
-    { label: 'Networks', icon: Network, locked: true },
+    { to: '/networks', label: 'Networks', icon: Network },
   ],
   [
     { to: '/knowledge', label: 'Knowledge', icon: BookOpen },
