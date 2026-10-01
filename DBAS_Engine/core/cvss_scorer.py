@@ -317,6 +317,13 @@ CVSS_DATABASE = {
         "cwe": "CWE-1104",
         "description": "Known-vulnerable OS package baked into a container image"
     },
+    "Container_App_Dependency_Vulnerability": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-1104",
+        "description": "Known-vulnerable application dependency found already baked into a container image layer, not caught by an OS package manager"
+    },
     "Network_Exposed_Service": {
         "score": 8.1,
         "severity": "High",
@@ -603,7 +610,9 @@ CONFIRMED_CONFIDENCE = 90
 PROBABILISTIC_CONFIDENCE = 72
 HEURISTIC_CONFIDENCE = 60
 
-_AUTHORITATIVE_SOURCE_NAMES = {"SCA_Vulnerability", "Container_OS_Package_Vulnerability"}
+_AUTHORITATIVE_SOURCE_NAMES = {
+    "SCA_Vulnerability", "Container_OS_Package_Vulnerability", "Container_App_Dependency_Vulnerability",
+}
 _PROBABILISTIC_NAMES = {"Network_Exposed_Service", "SQL_Injection_Time"}
 _HEURISTIC_NAMES = {"Static_Security_Issue", "Hardcoded_Secret"}
 _HEURISTIC_SUFFIXES = ("_Pattern", "_Suggestive", "_Signal")

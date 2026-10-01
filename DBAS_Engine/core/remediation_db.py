@@ -611,6 +611,22 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Container_App_Dependency_Vulnerability": {
+        "title": "Update the Application Dependency, Not the OS Image",
+        "business_impact": "A vulnerable application dependency was found already baked into a container image layer -- the application inherits every publicly known vulnerability in that dependency version, and because it's part of the image rather than a manifest file DBAS's own Supply Chain scanner audits, it can silently drift out of sync with what the source repository actually declares.",
+        "steps": [
+            "Identify the vulnerable dependency, its ecosystem (npm/PyPI/Go/etc.), and installed version from the finding.",
+            "Update it in the application's own dependency manifest (package.json/requirements.txt/go.mod) to a patched version, the same way a Supply Chain finding would be fixed.",
+            "Rebuild the image so the fix is actually baked in -- patching a running container does not persist.",
+            "If the dependency was copied into the image directly rather than installed via a manifest (e.g. a vendored node_modules tree), fix it at the source and ensure future builds install from the manifest instead.",
+        ],
+        "references": [
+            "OWASP Top 10: A06:2021-Vulnerable and Outdated Components",
+            "CWE-1104: Use of Unmaintained Third-Party Components",
+            "Trivy documentation: https://trivy.dev",
+        ]
+    },
+
     "CORS_Misconfiguration": {
         "title": "Enforce a Strict, Explicit CORS Allowlist",
         "business_impact": "A permissive cross-origin policy lets a malicious website, visited by a logged-in user in another tab, make authenticated requests to this application on the victim's behalf and read the response — effectively letting any site on the internet act as the victim and exfiltrate their data.",

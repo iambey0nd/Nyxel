@@ -43,7 +43,7 @@ export function ContainersPage() {
   const canSubmit = image.trim().length > 0 && !startScan.isPending
 
   return (
-    <AppShell title="Containers" subtitle="Audit OS-level package vulnerabilities inside a Docker/OCI image">
+    <AppShell title="Containers" subtitle="Audit package vulnerabilities inside a Docker/OCI image">
       <Card className="mb-6">
         <CardHeader title="Scan an image" subtitle="Pulled from a registry, or already present in your local Docker/Podman daemon" action={<Container className="size-4 text-text-muted" />} />
         <CardBody className="space-y-3">
@@ -62,9 +62,10 @@ export function ContainersPage() {
             Launch Scan
           </Button>
           <p className="text-xs text-text-muted">
-            Requires <code className="font-mono">trivy</code> to be installed on the DBAS server. This audits packages
-            installed at the OS layer (base image + Dockerfile RUN steps) — not your application's dependency
-            manifests, which Supply Chain already covers.
+            Requires <code className="font-mono">trivy</code> to be installed on the DBAS server. This audits what's
+            actually baked into the built image — OS-level packages (base image + Dockerfile RUN steps) and any
+            application dependency trivy finds already frozen into a layer — distinct from Supply Chain, which
+            audits dependency MANIFESTS (package.json, requirements.txt, go.mod) in uploaded source.
           </p>
         </CardBody>
       </Card>
@@ -84,7 +85,7 @@ export function ContainersPage() {
             <EmptyState
               icon={<Box className="size-8" />}
               title="No container scans yet"
-              description="Scan an image above to see OS-level package vulnerabilities here."
+              description="Scan an image above to see its package vulnerabilities here."
             />
           ) : (
             <div className="divide-y divide-border">

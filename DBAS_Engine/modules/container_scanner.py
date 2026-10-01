@@ -11,14 +11,24 @@ from modules.base import BaseModule
 
 class ContainerScannerModule(BaseModule):
     """
-    Container image scanning: OS-level package CVEs (apt/apk/rpm) inside a
-    Docker/OCI image, via trivy (https://trivy.dev). Distinct from SCA
-    Scanner, which audits application-level dependency MANIFESTS
-    (package.json, requirements.txt, go.mod) -- this audits what's actually
-    installed at the OS layer inside a built image: base-image packages,
-    anything an apt/apk/yum RUN step in the Dockerfile installed, none of
-    which show up in any manifest file at all and so would be completely
-    invisible to SCA Scanner.
+    Container image scanning: CVEs inside a built Docker/OCI image, via
+    trivy (https://trivy.dev). trivy's own Result.Class distinguishes TWO
+    genuinely different kinds of finding, and this module keeps them
+    distinct rather than mislabeling both as "OS package" (an earlier
+    version did exactly that -- caught in practice via AI-assisted
+    validation flagging an npm package reported as an OS package as a
+    false positive, which is exactly what the wrong label was):
+      - "os-pkgs": true OS-level packages (apt/apk/rpm) -- base-image
+        packages, anything an apt/apk/yum RUN step in the Dockerfile
+        installed. Fixed by rebuilding against an updated base image.
+      - "lang-pkgs": application-level dependencies trivy found already
+        baked INTO the image (e.g. a node_modules tree copied in during
+        the build) -- distinct from SCA Scanner, which audits dependency
+        MANIFESTS (package.json, requirements.txt, go.mod) in uploaded
+        source, not what ended up frozen inside a built image. Fixed by
+        updating the application's own dependency and rebuilding, NOT by
+        an OS package manager -- the two need different remediation
+        text, which is exactly why conflating them was a real bug.
 
     self.target is an image reference (e.g. "nginx:1.25-alpine",
     "myregistry.io/myapp:latest"), not a URL or filesystem path -- unlike
@@ -72,7 +82,8 @@ class ContainerScannerModule(BaseModule):
             return False
 
     def _log_finding(self, pkg_name: str, installed_version: str, fixed_version: str,
-                      cve: str, severity: str, description: str, cwe: str, layer_target: str):
+                      cve: str, severity: str, description: str, cwe: str, layer_target: str,
+                      is_os_pkg: bool):
         self.results["vulnerable_packages"] += 1
         finding_entry = {
             "package": pkg_name,
@@ -84,9 +95,24 @@ class ContainerScannerModule(BaseModule):
             "cwe": cwe,
             "image": self.target,
             "layer_target": layer_target,
+            "package_kind": "os" if is_os_pkg else "application",
         }
         self.results["findings"].append(finding_entry)
 
+        kind_label = "OS package" if is_os_pkg else "application dependency baked into the image"
+        if is_os_pkg:
+            remediation = (
+                f"Update '{pkg_name}' to {fixed_version or 'a patched version'} — rebuild the image "
+                f"against an updated base image / package index rather than patching the running "
+                f"container, since the fix must be baked into the image itself."
+            )
+        else:
+            remediation = (
+                f"Update '{pkg_name}' to {fixed_version or 'a patched version'} in the application's own "
+                f"dependency manifest (package.json/requirements.txt/go.mod, etc.) and rebuild the image — "
+                f"this is an application-level dependency trivy found already baked into a layer, not an "
+                f"OS package, so an OS package manager (apk/apt) cannot fix it."
+            )
         req_data = {
             "url": f"docker://{self.target}",
             "method": "CONTAINER_SCAN",
@@ -97,19 +123,14 @@ class ContainerScannerModule(BaseModule):
             },
             "data": {
                 "code_snippet": f"{pkg_name}={installed_version}",
-                "remediation": (
-                    f"Vulnerability: {cve} ({description})\n\n"
-                    f"Update '{pkg_name}' to {fixed_version or 'a patched version'} — rebuild the image "
-                    f"against an updated base image / package index rather than patching the running "
-                    f"container, since the fix must be baked into the image itself."
-                ),
+                "remediation": f"Vulnerability: {cve} ({description})\n\n{remediation}",
             },
         }
         self.log_poc_event(
-            name="Container_OS_Package_Vulnerability",
+            name="Container_OS_Package_Vulnerability" if is_os_pkg else "Container_App_Dependency_Vulnerability",
             request_data=req_data,
             success_metric=(
-                f"Container image '{self.target}' has OS package [{pkg_name}={installed_version}] "
+                f"Container image '{self.target}' has {kind_label} [{pkg_name}={installed_version}] "
                 f"with known vulnerability [{cve}]"
             ),
             severity=severity,
@@ -166,6 +187,12 @@ class ContainerScannerModule(BaseModule):
 
         for result in data.get("Results", []) or []:
             layer_target = result.get("Target", self.target)
+            # trivy's Class distinguishes true OS packages ("os-pkgs") from
+            # application-level dependencies it found already baked into
+            # the image ("lang-pkgs", and any other non-OS class) -- see
+            # the module docstring for why conflating these was a real
+            # labeling/remediation bug, not a cosmetic one.
+            is_os_pkg = result.get("Class") == "os-pkgs"
             self.results["total_packages"] += len(result.get("Packages", []) or [])
             for v in result.get("Vulnerabilities", []) or []:
                 cve = v.get("VulnerabilityID", "CVE-Unknown")
@@ -174,10 +201,12 @@ class ContainerScannerModule(BaseModule):
                 fixed = v.get("FixedVersion") or None
                 severity_raw = (v.get("Severity") or "UNKNOWN").capitalize()
                 severity = severity_raw if severity_raw in ("Critical", "High", "Medium", "Low") else "Info"
-                description = v.get("Title") or (v.get("Description") or "")[:200] or "OS package vulnerability"
+                default_desc = "OS package vulnerability" if is_os_pkg else "Application dependency vulnerability"
+                description = v.get("Title") or (v.get("Description") or "")[:200] or default_desc
                 cwe_ids = v.get("CweIDs") or []
                 cwe = cwe_ids[0] if cwe_ids else "CWE-1104"
-                self._log_finding(pkg_name, installed, fixed, cve, severity, description, cwe, layer_target)
+                self._log_finding(pkg_name, installed, fixed, cve, severity, description, cwe,
+                                   layer_target, is_os_pkg)
 
         print(f"    [Container Scanner] Completed. Scanned {self.results['total_packages']} package(s) in "
               f"'{self.target}'. Found {self.results['vulnerable_packages']} vulnerabilities.")
