@@ -199,6 +199,11 @@ export function FindingDetailPage() {
               )}
               <Badge tone="muted">{finding.cwe}</Badge>
               <Badge tone="muted">CVSS {finding.cvss_score.toFixed(1)}</Badge>
+              {typeof finding.confidence === 'number' && (
+                <Badge tone={finding.confidence >= 90 ? 'success' : 'muted'}>
+                  {finding.confidence}% confidence
+                </Badge>
+              )}
             </div>
             <h2 className="text-xl font-bold text-text">{title}</h2>
             <Tabs tabs={tabs} />

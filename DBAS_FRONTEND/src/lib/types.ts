@@ -35,6 +35,15 @@ export interface ScanStartRequest {
   jwt_cookie_name?: string
   ssrf_callback_url?: string
   codebase_filename?: string
+  llm_validate?: boolean
+  llm_provider?: 'anthropic' | 'groq' | 'ollama'
+  llm_model?: string
+}
+
+export interface LlmStatus {
+  anthropic: boolean
+  groq: boolean
+  ollama: boolean
 }
 
 export interface ScanStatusResponse {
@@ -74,6 +83,13 @@ export interface ReportFinding {
   cvss_vector: string
   cwe: string
   description: string
+  // How this finding was actually established (0-100) -- an authoritative
+  // external CVE-database match, a confirmed exploit/behavior observation,
+  // a probabilistic signal (service fingerprinting, timing), or a static
+  // pattern match with no dynamic confirmation. See cvss_scorer.py's
+  // _default_confidence(). Absent on older reports generated before this
+  // field existed.
+  confidence?: number
   remediation: Remediation
   compliance: CvssCompliance
 }

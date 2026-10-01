@@ -740,6 +740,14 @@ class ReportManager:
                 "cvss_vector": f["cvss"]["vector"],
                 "cwe": f["cvss"].get("cwe", ""),
                 "description": f["cvss"]["description"],
+                # How this finding was actually established -- a confirmed
+                # exploit/behavior observation, an authoritative external
+                # CVE-database match, a probabilistic signal (service
+                # fingerprinting, timing), or a static pattern match with no
+                # dynamic confirmation. See cvss_scorer.py's
+                # _default_confidence() for the full rationale; this is
+                # never a flat constant across every finding.
+                "confidence": f["cvss"].get("confidence", 75),
                 "remediation": f["remediation"],
                 "compliance": f.get("compliance", {}),
                 "ai_validation": f.get("ai_validation"),

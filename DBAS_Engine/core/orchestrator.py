@@ -714,6 +714,10 @@ class DBASEngine:
                         # generic 5.0 on the dashboard. Set it explicitly so
                         # every consumer agrees.
                         "cvss_score": get_cvss(f"ExploitChain_{c['chain_id']}").get("score", 9.0),
+                        # Same reasoning as cvss_score above -- set explicitly
+                        # so the dashboard doesn't fall back to a generic
+                        # default for a composite chain finding.
+                        "confidence": get_cvss(f"ExploitChain_{c['chain_id']}").get("confidence", 90),
                         "sh_script": None,
                         "py_script": None,
                         "request_data": {},

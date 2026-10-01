@@ -155,7 +155,20 @@ function FindingRow({ finding, scanId, index }: { finding: ReportFinding; scanId
         <p className="truncate text-xs text-text-muted">{finding.module}</p>
       </div>
       <span className="shrink-0 font-mono text-xs text-text-muted">{finding.cwe}</span>
-      <span className="shrink-0 text-xs font-semibold text-text-secondary">CVSS {finding.cvss_score.toFixed(1)}</span>
+      <div className="shrink-0 text-right">
+        <p className="text-xs font-semibold text-text-secondary">CVSS {finding.cvss_score.toFixed(1)}</p>
+        {typeof finding.confidence === 'number' && (
+          <p
+            className={cn(
+              'font-mono text-[11px]',
+              finding.confidence >= 90 ? 'text-success' : finding.confidence >= 72 ? 'text-high' : 'text-text-muted'
+            )}
+            title="How confident DBAS is this finding is real, based on how it was detected"
+          >
+            {finding.confidence}% confidence
+          </p>
+        )}
+      </div>
       <ChevronRight className="size-4 shrink-0 text-text-muted" />
     </Link>
   )

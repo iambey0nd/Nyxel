@@ -9,6 +9,7 @@ import { Input } from '../components/ui/Input'
 import { Badge, SeverityBadge } from '../components/ui/Badge'
 import { Spinner, EmptyState } from '../components/ui/Misc'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
+import { AIValidationToggle, resolvePreferredProvider } from '../components/scan/AIValidationToggle'
 import { api, ApiError } from '../lib/api'
 import { formatTimestamp, hostnameOf, isPublicHostname } from '../lib/utils'
 
@@ -18,6 +19,8 @@ export function NetworksPage() {
   const [authMode, setAuthMode] = useState<AuthMode>('self')
   const [confirmAuthorized, setConfirmAuthorized] = useState('')
   const [authorizationPath, setAuthorizationPath] = useState('')
+  const [llmValidate, setLlmValidate] = useState(false)
+  const { data: llmStatus } = useQuery({ queryKey: ['llm-status'], queryFn: api.getLlmStatus })
 
   const { data: history, isLoading: loadingHistory } = useQuery({ queryKey: ['history'], queryFn: api.getHistory })
 
@@ -53,6 +56,8 @@ export function NetworksPage() {
         modules: ['Network Scanner'],
         confirm_authorized: !isDomainTarget && authMode === 'self' ? confirmAuthorized.trim() : undefined,
         authorization_path: !isDomainTarget && authMode === 'file' ? authorizationPath.trim() : undefined,
+        llm_validate: llmValidate,
+        llm_provider: resolvePreferredProvider(llmStatus),
       }),
     onSuccess: (res) => navigate(`/scan/${res.scan_id}`),
   })
@@ -104,6 +109,8 @@ export function NetworksPage() {
             authorizationGiven={authorizationGiven}
           />
         ) : null}
+
+        <AIValidationToggle enabled={llmValidate} setEnabled={setLlmValidate} />
 
         {startScan.isError && (
           <div className="rounded-lg border border-critical/30 bg-critical-soft px-4 py-3 text-sm text-critical">

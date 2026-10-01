@@ -8,12 +8,15 @@ import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Badge, SeverityBadge } from '../components/ui/Badge'
 import { Spinner, EmptyState } from '../components/ui/Misc'
+import { AIValidationToggle, resolvePreferredProvider } from '../components/scan/AIValidationToggle'
 import { api, ApiError } from '../lib/api'
 import { formatTimestamp } from '../lib/utils'
 
 export function ContainersPage() {
   const navigate = useNavigate()
   const [image, setImage] = useState('')
+  const [llmValidate, setLlmValidate] = useState(false)
+  const { data: llmStatus } = useQuery({ queryKey: ['llm-status'], queryFn: api.getLlmStatus })
 
   const { data: history, isLoading: loadingHistory } = useQuery({ queryKey: ['history'], queryFn: api.getHistory })
 
@@ -31,6 +34,8 @@ export function ContainersPage() {
         target: image.trim(),
         scan_mode: 'CONTAINER',
         modules: ['Container Scanner'],
+        llm_validate: llmValidate,
+        llm_provider: resolvePreferredProvider(llmStatus),
       }),
     onSuccess: (res) => navigate(`/scan/${res.scan_id}`),
   })
@@ -63,6 +68,10 @@ export function ContainersPage() {
           </p>
         </CardBody>
       </Card>
+
+      <div className="mb-6">
+        <AIValidationToggle enabled={llmValidate} setEnabled={setLlmValidate} />
+      </div>
 
       <Card>
         <CardHeader title="Recent container scans" />

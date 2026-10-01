@@ -569,6 +569,58 @@ CVSS_DATABASE = {
     },
 }
 
+# How confident DBAS actually is that a finding is real, as a percentage --
+# NOT a flat constant across every finding (a prior version hardcoded
+# "conf": 95 on every single DAST finding in server.py regardless of
+# module or evidence, which collapses the moment anyone compares two
+# findings of obviously different certainty side by side). Tiered by HOW
+# the finding was established, not hand-tuned per vuln_name -- 65+
+# individually-chosen magic numbers would just trade one unauditable
+# number for sixty-five, with no more real grounding than the single one
+# it replaced.
+#
+# Tiers, highest to lowest certainty:
+#   AUTHORITATIVE (95): matched against an external, versioned vulnerability
+#     database (OSV.dev, trivy's own DB) using the database's own
+#     range-matching logic, not a DBAS heuristic.
+#   CONFIRMED (90): the default. DBAS observed the actual exploit outcome
+#     or a deterministic fact (a login that succeeded, a payload that
+#     executed, a header that is absent, a redirect that was followed) --
+#     this is the bulk of DBAS's findings.
+#   PROBABILISTIC (72): the underlying signal is inherently noisy even when
+#     DBAS's own logic is correct -- nmap's service-fingerprinting can
+#     misidentify a service (confirmed in practice: macOS AirPlay/
+#     ControlCenter ports 5000/7000 fingerprinted as "rtsp"), and a timing
+#     side-channel (SQLi time-based) has statistical noise error-based/
+#     boolean-based confirmation doesn't.
+#   HEURISTIC (60): a static pattern match with no dynamic confirmation at
+#     all -- semgrep/regex-class detection (the "_Pattern"/"_Suggestive"/
+#     "_Signal" suffix and "Possible_" prefix are this codebase's own
+#     naming convention for exactly this category), which carries a real,
+#     well-known false-positive rate industry-wide.
+AUTHORITATIVE_CONFIDENCE = 95
+CONFIRMED_CONFIDENCE = 90
+PROBABILISTIC_CONFIDENCE = 72
+HEURISTIC_CONFIDENCE = 60
+
+_AUTHORITATIVE_SOURCE_NAMES = {"SCA_Vulnerability", "Container_OS_Package_Vulnerability"}
+_PROBABILISTIC_NAMES = {"Network_Exposed_Service", "SQL_Injection_Time"}
+_HEURISTIC_NAMES = {"Static_Security_Issue", "Hardcoded_Secret"}
+_HEURISTIC_SUFFIXES = ("_Pattern", "_Suggestive", "_Signal")
+_HEURISTIC_PREFIXES = ("Possible_",)
+
+
+def _default_confidence(vuln_name: str) -> int:
+    if vuln_name in _AUTHORITATIVE_SOURCE_NAMES:
+        return AUTHORITATIVE_CONFIDENCE
+    if vuln_name in _PROBABILISTIC_NAMES:
+        return PROBABILISTIC_CONFIDENCE
+    if (vuln_name in _HEURISTIC_NAMES
+            or vuln_name.endswith(_HEURISTIC_SUFFIXES)
+            or vuln_name.startswith(_HEURISTIC_PREFIXES)):
+        return HEURISTIC_CONFIDENCE
+    return CONFIRMED_CONFIDENCE
+
 # Default entry for unknown vulnerability types
 _DEFAULT_CVSS = {
     "score": 0.0,
@@ -615,12 +667,17 @@ def get_cvss(vuln_name: str, severity_override: str = None) -> dict:
     description (which describe the vulnerability class, not the specific
     instance's severity) are left as the table's own values.
     """
+    is_known = vuln_name in CVSS_DATABASE
     data = CVSS_DATABASE.get(vuln_name, _DEFAULT_CVSS).copy()
     if severity_override and isinstance(severity_override, str):
         override_key = severity_override.strip().lower()
         if override_key in _SEVERITY_BAND_SCORE and override_key != data.get("severity", "").lower():
             data["severity"] = severity_override.strip().capitalize()
             data["score"] = _SEVERITY_BAND_SCORE[override_key]
+    # An unrecognized vuln_name hit the generic Info-level fallback above --
+    # "we don't know what category this is" is its own, lower confidence
+    # tier, not the same 90 a genuinely confirmed finding gets.
+    data.setdefault("confidence", _default_confidence(vuln_name) if is_known else 50)
     return data
 
 

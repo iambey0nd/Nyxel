@@ -8,6 +8,7 @@ import { Button } from '../components/ui/Button'
 import { Select } from '../components/ui/Input'
 import { Spinner } from '../components/ui/Misc'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
+import { AIValidationToggle, resolvePreferredProvider } from '../components/scan/AIValidationToggle'
 import { cn } from '../lib/utils'
 import { api, ApiError } from '../lib/api'
 import { SAST_MODULE_GROUPS, type ScanStartRequest } from '../lib/types'
@@ -47,6 +48,8 @@ export function CodeReviewScanPage() {
   const [confirmAuthorized, setConfirmAuthorized] = useState('')
   const [authorizationPath, setAuthorizationPath] = useState('')
   const [dragOver, setDragOver] = useState(false)
+  const [llmValidate, setLlmValidate] = useState(false)
+  const { data: llmStatus } = useQuery({ queryKey: ['llm-status'], queryFn: api.getLlmStatus })
 
   const upload = useMutation({
     mutationFn: (f: File) => api.uploadCodebase(f),
@@ -123,6 +126,8 @@ export function CodeReviewScanPage() {
       confirm_authorized: authMode === 'self' ? confirmAuthorized.trim() : undefined,
       authorization_path: authMode === 'file' ? authorizationPath.trim() : undefined,
       codebase_filename: displayName ?? undefined,
+      llm_validate: llmValidate,
+      llm_provider: resolvePreferredProvider(llmStatus),
     })
   }
 
@@ -331,6 +336,8 @@ export function CodeReviewScanPage() {
             ))}
           </CardBody>
         </Card>
+
+        <AIValidationToggle enabled={llmValidate} setEnabled={setLlmValidate} />
 
         {startScan.isError && (
           <div className="rounded-lg border border-critical/30 bg-critical-soft px-4 py-3 text-sm text-critical">

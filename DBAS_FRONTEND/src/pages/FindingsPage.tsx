@@ -22,6 +22,7 @@ interface FlatFinding {
   module: string
   severity: string
   cvss: number
+  confidence?: number
 }
 
 export function FindingsPage() {
@@ -42,6 +43,7 @@ export function FindingsPage() {
           module: f.module,
           severity: f.severity,
           cvss: f.cvss_score,
+          confidence: f.confidence,
         })
       })
     }
@@ -106,7 +108,20 @@ export function FindingsPage() {
                       {f.target} · {f.module} · {formatTimestamp(f.timestamp)}
                     </p>
                   </div>
-                  <p className="w-16 shrink-0 text-right font-mono text-xs text-text-secondary">CVSS {f.cvss.toFixed(1)}</p>
+                  <div className="w-24 shrink-0 text-right">
+                    <p className="font-mono text-xs text-text-secondary">CVSS {f.cvss.toFixed(1)}</p>
+                    {typeof f.confidence === 'number' && (
+                      <p
+                        className={cn(
+                          'font-mono text-[11px]',
+                          f.confidence >= 90 ? 'text-success' : f.confidence >= 72 ? 'text-high' : 'text-text-muted'
+                        )}
+                        title="How confident DBAS is this finding is real, based on how it was detected"
+                      >
+                        {f.confidence}% confidence
+                      </p>
+                    )}
+                  </div>
                   <ChevronRight className="size-4 shrink-0 text-text-muted" />
                 </button>
               ))}

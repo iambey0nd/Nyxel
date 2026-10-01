@@ -7,6 +7,7 @@ import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
+import { AIValidationToggle, resolvePreferredProvider } from '../components/scan/AIValidationToggle'
 import { cn, hostnameOf, isPublicHostname } from '../lib/utils'
 import { api, ApiError } from '../lib/api'
 import { DAST_MODULE_GROUPS, type ScanStartRequest } from '../lib/types'
@@ -27,6 +28,8 @@ export function NewScanPage() {
   const [confirmAuthorized, setConfirmAuthorized] = useState('')
   const [authorizationPath, setAuthorizationPath] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [llmValidate, setLlmValidate] = useState(false)
+  const { data: llmStatus } = useQuery({ queryKey: ['llm-status'], queryFn: api.getLlmStatus })
 
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -77,6 +80,8 @@ export function NewScanPage() {
       ssrf_callback_url: ssrfCallbackUrl || undefined,
       confirm_authorized: !isDomainTarget && authMode === 'self' ? confirmAuthorized.trim() : undefined,
       authorization_path: !isDomainTarget && authMode === 'file' ? authorizationPath.trim() : undefined,
+      llm_validate: llmValidate,
+      llm_provider: resolvePreferredProvider(llmStatus),
     })
   }
 
@@ -191,6 +196,8 @@ export function NewScanPage() {
             ))}
           </CardBody>
         </Card>
+
+        <AIValidationToggle enabled={llmValidate} setEnabled={setLlmValidate} />
 
         {/* Advanced */}
         <Card>

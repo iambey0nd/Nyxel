@@ -593,6 +593,15 @@ class ScanStartRequest(BaseModel):
     # isn't something a person recognizes. Purely cosmetic (history display
     # only); never used for anything path/security-sensitive.
     codebase_filename: Optional[str] = None
+    # Opt-in AI second-opinion review of each finding (core/llm_validator.py)
+    # -- previously CLI-only (--llm-validate), so the web dashboard, the
+    # primary way anyone actually runs a scan, got none of this benefit.
+    # Deliberately no llm_api_key field here: the key stays server-side
+    # (ANTHROPIC_API_KEY/GROQ_API_KEY env vars, same as cli.py's fallback),
+    # never typed into a web form and sent over the wire.
+    llm_validate: bool = False
+    llm_provider: str = "anthropic"
+    llm_model: str = ""
 
 
 async def run_scan_task(req: ScanStartRequest, scan_id: str):
@@ -635,6 +644,9 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         # scan_id — see orchestrator.py/report_manager.py for why that
         # matters for GET /api/scan/history/{scan_id} after the scan finishes.
         "dashboard_scan_id": scan_id,
+        "llm_validate": req.llm_validate,
+        "llm_provider": req.llm_provider,
+        "llm_model": req.llm_model or None,
     }
     try:
         engine = DBASEngine(target=req.target, config=config)
@@ -849,6 +861,13 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 seen_findings.add(dedup_key)
                 sev_raw = poc.get("severity", "Medium").capitalize()
                 cvss_raw = poc.get("cvss_score", 5.0)
+                # Set by poc_generator.py from cvss_scorer.get_cvss()'s
+                # tiered confidence (see _default_confidence there) -- NOT
+                # a flat constant. A direct auto-populated poc dict (e.g.
+                # exploit-chain composites in orchestrator.py) may not set
+                # it, so this still needs a fallback, but never 95-for-
+                # everything again.
+                conf_raw = poc.get("confidence", 75)
 
                 if sev_raw not in ["Critical", "High", "Medium", "Low", "Info"]:
                     sev_raw = "Medium"
@@ -858,7 +877,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                     "title": vuln_name,
                     "endpoint": req.target,
                     "module": mod_name,
-                    "conf": 95,
+                    "conf": int(conf_raw),
                     "cvss": float(cvss_raw),
                     "status": "Verified",
                     "date": datetime.now().strftime("%Y-%m-%d")
@@ -1464,6 +1483,26 @@ def get_remediation_report():
     from fastapi.responses import JSONResponse
     return JSONResponse(content=target_state.remediation_data)
 
+
+
+@app.get("/api/system/llm-status", dependencies=[Depends(verify_api_key)])
+def get_llm_status():
+    """
+    Which AI-validation providers (core/llm_validator.py) are actually
+    usable right now, so the dashboard can show real state instead of
+    letting a user check "Enable AI validation" and have it silently
+    no-op because no provider is configured server-side (the same failure
+    orchestrator.py's _build_llm_validator already logs to the console for
+    a CLI run, which a dashboard user would never see).
+    """
+    return {
+        "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        "groq": bool(os.environ.get("GROQ_API_KEY")),
+        # Ollama needs no API key -- it's "configured" in the sense that
+        # DBAS will try it, but whether a local server is actually running
+        # is only known once a scan attempts to reach it.
+        "ollama": True,
+    }
 
 
 @app.get("/api/system/stats", dependencies=[Depends(verify_api_key)])

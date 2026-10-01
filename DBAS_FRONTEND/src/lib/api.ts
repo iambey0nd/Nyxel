@@ -10,6 +10,7 @@ import type {
   HistoryEntry,
   InviteEntry,
   KnowledgeEntry,
+  LlmStatus,
   PocReport,
   NotificationIntegrationEntry,
   NotificationIntegrationType,
@@ -89,6 +90,8 @@ export const api = {
   getHistoryItem: (scanId: string) => apiFetch<HistoryEntry>(`/api/scan/history/${scanId}`),
 
   getSystemStats: () => apiFetch<SystemStats>('/api/system/stats'),
+
+  getLlmStatus: () => apiFetch<LlmStatus>('/api/system/llm-status'),
 
   getKnowledgeBase: () => apiFetch<{ entries: KnowledgeEntry[] }>('/api/knowledge'),
 

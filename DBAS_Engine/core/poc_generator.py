@@ -302,6 +302,7 @@ class POCGenerator:
                 "metric": metric,
                 "severity": severity,
                 "cvss_score": score,
+                "confidence": cvss_data.get("confidence", 75),
                 # Preserved so downstream consumers (currently
                 # remediation_validator.py) can replay the exact request
                 # that proved this finding, rather than needing to parse it
