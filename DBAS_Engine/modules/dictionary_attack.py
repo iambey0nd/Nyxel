@@ -5,7 +5,7 @@ Selenium-powered  |  Stealth & Anti-Detection Enhanced
 Detailed Reporting  |  MFA/CAPTCHA Detection
 """
 
-import time, sys, os, re, random
+import time, sys, os, re, random, uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -137,6 +137,12 @@ class PasswordTester:
         # attempt to stop early instead of grinding the rest of the
         # wordlist against a wall that's already up.
         self.halt_reason   = None
+        # Known-wrong-password baseline (now_url, page_source) captured once
+        # at the start of run() -- see _capture_baseline(). None until set,
+        # or if capture failed (fails OPEN: heuristic #1 in _is_success,
+        # the URL-change signal, is independently strong and isn't gated
+        # by this; only the keyword heuristic is).
+        self._baseline = None
 
     def _start_driver(self):
         opts = Options()
@@ -388,9 +394,18 @@ class PasswordTester:
                 time.sleep(random.uniform(0.1, 0.4))
         except Exception: pass
 
-    def _is_success(self, before_url):
+    def _is_success(self, before_url, is_baseline=False):
         now_url = self.driver.current_url
         now_lower = now_url.lower()
+
+        if is_baseline:
+            # Just capture the shape of a known-wrong password's response
+            # and stop -- this is a definitely-wrong random password
+            # against the REAL username, so its result tells us nothing
+            # about whether login succeeded; it's only here to calibrate
+            # what "failed" looks like on this specific target.
+            self._baseline = {"now_url": now_lower, "page_source": self.driver.page_source.lower()}
+            return False
 
         # BUG FIX: when the target crashes or the connection is reset mid-
         # request (e.g. an unhandled exception in the server), Chrome
@@ -412,9 +427,19 @@ class PasswordTester:
             if 'error' not in now_lower and '404' not in now_lower:
                 return True
 
-        # 2. Success keywords appear and no errors
+        # 2. Success keywords appear, no visible error, AND (when a
+        # baseline is available) the page genuinely differs from what a
+        # known-wrong password's response looks like on this target --
+        # a static keyword list alone has no per-target ground truth, and
+        # a content-rich failure page can legitimately contain a word like
+        # "profile" or "welcome" in its nav/footer copy.
         src = self.driver.page_source.lower()
-        if any(kw in src for kw in SUCCESS_KW):
+        diverges_from_baseline = (
+            self._baseline is None
+            or now_lower != self._baseline["now_url"]
+            or src != self._baseline["page_source"]
+        )
+        if any(kw in src for kw in SUCCESS_KW) and diverges_from_baseline:
             if not self._has_visible_error():
                 return True
         
@@ -426,7 +451,7 @@ class PasswordTester:
         return False
 
 
-    def _attempt(self, password):
+    def _attempt(self, password, is_baseline=False):
         try:
             self.driver.get(self.target_url)
             jitter_sleep(1.0, 0.5)
@@ -502,7 +527,7 @@ class PasswordTester:
         if self.halt_reason:
             return False
 
-        return self._is_success(before_url)
+        return self._is_success(before_url, is_baseline=is_baseline)
 
     def generate_report(self, final_status):
         """Create a timestamped report file under DBAS_Engine/reports/ (not
@@ -547,9 +572,28 @@ class PasswordTester:
 
         return filename
 
+    def _capture_baseline(self):
+        """
+        Fires one attempt with a definitely-wrong, never-real random
+        password against the REAL username, through the exact same browser
+        flow every real attempt uses, to calibrate what a known-wrong
+        password's response looks like on this specific target (see
+        _is_success's heuristic #2). Deliberately resets self.halt_reason
+        afterward -- a CAPTCHA/lockout signal from this throwaway probe
+        must never cause the real campaign to halt before it starts.
+        """
+        random_password = uuid.uuid4().hex
+        try:
+            self._attempt(random_password, is_baseline=True)
+        except Exception as e:
+            log(f"Could not establish a known-wrong-password baseline: {str(e)[:80]} "
+                f"-- keyword-based success detection proceeds without it.", "WARN")
+        self.halt_reason = None
+
     def run(self):
         log("Initialising Chrome browser (Stealth Mode Enabled)…")
         self._start_driver()
+        self._capture_baseline()
         total = len(self.passwords)
         result = False
         final_status = "FAILED (Password not found)"

