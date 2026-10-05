@@ -704,6 +704,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
             from modules.ssrf_tester import SSRFTesterModule
             from modules.lfi_tester import LFITesterModule
             from modules.jwt_tester import JWTTesterModule
+            from modules.cmdi_tester import CommandInjectionTesterModule
             from modules.file_upload_tester import FileUploadTesterModule
             from modules.smuggling_tester import SmugglingTesterModule
             from modules.distributed_attack_assessor import DistributedAttackAssessorModule
@@ -736,6 +737,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 "SSRF Tester": SSRFTesterModule,
                 "LFI Tester": LFITesterModule,
                 "JWT Tester": JWTTesterModule,
+                "Command Injection Tester": CommandInjectionTesterModule,
                 "File Upload Tester": FileUploadTesterModule,
                 "HTTP Smuggling Tester": SmugglingTesterModule,
                 "Dictionary Attack": DictionaryAttackWrapperModule,

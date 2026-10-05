@@ -188,6 +188,21 @@ CVSS_DATABASE = {
         "cwe": "CWE-89",
         "description": "Time-based blind SQL injection detected"
     },
+    "Command_Injection": {
+        "score": 9.8,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-78",
+        "description": "OS command injection confirmed — injected marker command was executed "
+                       "and its output reflected in the response"
+    },
+    "Command_Injection_Time": {
+        "score": 8.6,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-78",
+        "description": "Time-based blind OS command injection detected"
+    },
 
     # XSS Attacks
     "Reflected_XSS": {
@@ -613,7 +628,7 @@ HEURISTIC_CONFIDENCE = 60
 _AUTHORITATIVE_SOURCE_NAMES = {
     "SCA_Vulnerability", "Container_OS_Package_Vulnerability", "Container_App_Dependency_Vulnerability",
 }
-_PROBABILISTIC_NAMES = {"Network_Exposed_Service", "SQL_Injection_Time"}
+_PROBABILISTIC_NAMES = {"Network_Exposed_Service", "SQL_Injection_Time", "Command_Injection_Time"}
 _HEURISTIC_NAMES = {"Static_Security_Issue", "Hardcoded_Secret"}
 _HEURISTIC_SUFFIXES = ("_Pattern", "_Suggestive", "_Signal")
 _HEURISTIC_PREFIXES = ("Possible_",)

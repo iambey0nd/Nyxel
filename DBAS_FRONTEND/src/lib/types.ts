@@ -334,6 +334,11 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
         description:
           'Checks redirect parameters for unvalidated destinations that could bounce a user to an attacker-controlled site — the mechanism behind many phishing and OAuth-token-theft chains.',
       },
+      {
+        name: 'Command Injection Tester',
+        description:
+          'Tests URL parameters and form fields for OS command injection using a marker-based technique (injects a shell metacharacter sequence that echoes a unique random marker, confirming real execution rather than input reflection) and time-based blind detection for parameters that produce no visible output.',
+      },
     ],
   },
   {

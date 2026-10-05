@@ -51,7 +51,7 @@ _MODULE_TAGS: Dict[str, List[str]] = {
     ],
     # Requires injectable input fields or query parameters
     "needs_injectable_inputs": [
-        "SQLiScanner", "XSSScanner",
+        "SQLiScanner", "XSSScanner", "CommandInjectionTester",
     ],
     # Requires parameterised API endpoints or numeric IDs in URLs
     "needs_api_endpoints": [

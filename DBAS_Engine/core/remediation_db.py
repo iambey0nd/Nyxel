@@ -370,6 +370,36 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Command_Injection": {
+        "title": "Eliminate Shell Invocation of User Input",
+        "business_impact": "An attacker can execute arbitrary operating system commands with the privileges of the application process — reading, modifying, or deleting any file the server can access, exfiltrating secrets/credentials from the host, pivoting to other internal systems, or taking the server down entirely.",
+        "steps": [
+            "Never pass user-controlled input to a shell (os.system, subprocess with shell=True, Runtime.exec with a shell wrapper, backticks, exec/eval, etc.).",
+            "Use an API that executes the binary directly with an argument array (e.g. subprocess.run([...], shell=False)) instead of building a shell command string.",
+            "If shelling out is unavoidable, strictly allowlist input to known-safe characters and reject anything containing shell metacharacters (; | & ` $ ( ) < >).",
+            "Run the application process with the least privilege necessary so a successful injection has minimal blast radius.",
+        ],
+        "references": [
+            "OWASP OS Command Injection Defense Cheat Sheet",
+            "CWE-78: Improper Neutralization of Special Elements used in an OS Command",
+        ]
+    },
+
+    "Command_Injection_Time": {
+        "title": "Eliminate Shell Invocation of User Input (Blind)",
+        "business_impact": "Even with no output reflected back, an attacker can confirm and exploit command injection purely by measuring response delays — the same arbitrary code execution impact as a directly observable command injection, just slower and stealthier to exploit.",
+        "steps": [
+            "Never pass user-controlled input to a shell (os.system, subprocess with shell=True, Runtime.exec with a shell wrapper, backticks, exec/eval, etc.).",
+            "Use an API that executes the binary directly with an argument array instead of building a shell command string.",
+            "Strictly allowlist input to known-safe characters and reject anything containing shell metacharacters.",
+            "Set execution timeouts on any process the application spawns, and monitor for abnormally slow requests as a possible blind-injection indicator.",
+        ],
+        "references": [
+            "OWASP OS Command Injection Defense Cheat Sheet",
+            "CWE-78: Improper Neutralization of Special Elements used in an OS Command",
+        ]
+    },
+
     "Reflected_XSS": {
         "title": "Apply WordPress Context-Sensitive Output Escaping",
         "business_impact": "An attacker can craft a link that, when clicked by a victim, executes arbitrary JavaScript in that victim's authenticated session — enabling session-cookie theft, forced actions on the victim's behalf, or credential phishing that appears to come from the legitimate site.",

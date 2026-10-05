@@ -17,7 +17,7 @@ Examples:
     )
     
     parser.add_argument("--target", default="", help="Target URL or local directory codebase path. Not required for maintenance flags that don't touch a target (--sast-update, --verify-audit-log).")
-    parser.add_argument("--modules", default="all", help="Comma-separated list of modules (apex,bot_eval,api_abuse,fairness,session,cred_stuff,dict_attack,rainbow,sqli,xss,idor,open_redirect,cors,ssrf,lfi,jwt,file_upload,smuggling,distributed,code_scan) or 'all'")
+    parser.add_argument("--modules", default="all", help="Comma-separated list of modules (apex,bot_eval,api_abuse,fairness,session,cred_stuff,dict_attack,rainbow,sqli,xss,idor,open_redirect,cors,ssrf,lfi,jwt,cmdi,file_upload,smuggling,distributed,code_scan) or 'all'")
     parser.add_argument("--username", default="testuser", help="Test username for auth/fairness modules")
     parser.add_argument("--password", default="testpass", help="Test password for auth/fairness modules")
     parser.add_argument("--protected-url", default="", help="Protected URL post-auth for token check")
@@ -387,6 +387,10 @@ Examples:
     if "all" in mods or "jwt" in mods:
         from modules.jwt_tester import JWTTesterModule
         engine.register_module(JWTTesterModule(args.target, config))
+
+    if "all" in mods or "cmdi" in mods:
+        from modules.cmdi_tester import CommandInjectionTesterModule
+        engine.register_module(CommandInjectionTesterModule(args.target, config))
 
     if "all" in mods or "file_upload" in mods:
         from modules.file_upload_tester import FileUploadTesterModule
