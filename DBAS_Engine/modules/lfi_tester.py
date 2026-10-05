@@ -348,6 +348,16 @@ class LFITesterModule(BaseModule):
             for param_name in candidate_params:
                 all_findings.extend(self._test_param(url, param_name, params))
 
+            # BUG FIX: this used to live after the loop, nested inside the
+            # "guess sweep was capped" print's if-block -- which meant form
+            # testing only ran at all when the guess sweep hit its page cap,
+            # and even then only against whichever URL happened to be last
+            # in urls_to_scan (a leftover loop variable), never the other
+            # crawled pages. Form-based LFI testing was effectively dead
+            # code in the overwhelming majority of real scans. It belongs
+            # here, inside the loop, unconditionally per page.
+            all_findings.extend(self._test_forms(url))
+
             base_url_no_query = urlunparse(parsed._replace(query=""))
             if base_url_no_query in guess_bases_seen:
                 continue
@@ -369,8 +379,6 @@ class LFITesterModule(BaseModule):
                   f"page(s) (of {len(urls_to_scan)} crawled) -- raise --lfi-max-guess-pages for deeper "
                   f"coverage. Params already visible in a URL's query string were still tested on "
                   f"every page, uncapped.")
-
-            all_findings.extend(self._test_forms(url))
 
         confirmed = [f for f in all_findings if f["type"] in ("file_disclosure", "php_source_disclosure")]
         rfi_sent = [f for f in all_findings if f["type"] == "rfi_probe_sent"]

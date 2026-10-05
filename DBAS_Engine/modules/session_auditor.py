@@ -123,10 +123,21 @@ class SessionAuditorModule(BaseModule):
             self._check_cookie_flags(login_resp)
             post_cookies = s.cookies.get_dict()
 
-            same_cookies = True
+            # BUG FIX: this used to default same_cookies=True and only flip
+            # to False when a NAMED session cookie was found in both
+            # init/post with a DIFFERENT value -- so a server that rotates
+            # to a DIFFERENTLY-NAMED cookie after login (clears the old one,
+            # issues a new one under a new name -- valid, secure rotation)
+            # never triggered that branch at all, leaving the default
+            # "same_cookies=True" standing and flagging fixation on a
+            # session that was actually properly regenerated. Flipped to
+            # require POSITIVE evidence a specific cookie's VALUE survived
+            # unchanged across the auth boundary -- that's the only thing
+            # that actually constitutes fixation.
+            same_cookies = False
             for k in session_cookie_names:
-                if k in post_cookies and init_cookies[k] != post_cookies[k]:
-                    same_cookies = False
+                if k in post_cookies and init_cookies[k] == post_cookies[k]:
+                    same_cookies = True
                     break
 
             if same_cookies and init_cookies:
@@ -304,24 +315,50 @@ class SessionAuditorModule(BaseModule):
         fixation_pass, fix_msg = self.test_fixation()
         results["session_fixation"] = {"passed": fixation_pass, "message": fix_msg}
         
-        # Token Replay (simplified for refactor wrapper)
+        # Token Replay
         if self.protected_url and self.logout_url:
             s, resp = self.authenticate()
             if s:
                 caps = s.cookies.get_dict()
                 try:
-                    s.get(self.logout_url)
-                    s.post(self.logout_url)
-                    
-                    rep_s = requests.Session()
-                    requests.utils.add_dict_to_cookiejar(rep_s.cookies, caps)
-                    r_resp = rep_s.get(self.protected_url, allow_redirects=False)
-                    if r_resp.status_code in [200, 204]:
-                        req_data = {"url": self.protected_url, "method": "GET", "cookies": caps}
-                        self.log_poc_event("Token_Replay", req_data, "Protected resource accessed with logged-out cookie")
-                        results["token_replay"] = {"passed": False, "message": "Token valid after logout"}
+                    # BUG FIX: this used to replay `caps` after logout and
+                    # report Token_Replay on any 200/204, without ever
+                    # checking (a) that login actually succeeded, or (b)
+                    # that `caps` granted access to protected_url BEFORE
+                    # logout at all. A world-readable protected_url -- or a
+                    # login that silently failed -- would report a replay
+                    # "vulnerability" against a resource that was never
+                    # actually access-gated in the first place. Pre-logout
+                    # baseline check closes both gaps in one request: it can
+                    # only succeed if login worked AND the session was
+                    # actually privileged.
+                    pre_logout_resp = s.get(self.protected_url, allow_redirects=False)
+                    if pre_logout_resp.status_code not in (200, 204):
+                        results["token_replay"] = {
+                            "passed": True,
+                            "message": f"Skipped: the authenticated session itself could not access "
+                                       f"protected_url (status {pre_logout_resp.status_code}) -- either "
+                                       f"login didn't succeed or this resource isn't actually access-gated, "
+                                       f"so a post-logout replay test here would prove nothing.",
+                        }
                     else:
-                        results["token_replay"] = {"passed": True, "message": "Token invalidated"}
+                        s.get(self.logout_url)
+                        s.post(self.logout_url)
+
+                        rep_s = requests.Session()
+                        requests.utils.add_dict_to_cookiejar(rep_s.cookies, caps)
+                        r_resp = rep_s.get(self.protected_url, allow_redirects=False)
+                        if r_resp.status_code in [200, 204]:
+                            req_data = {"url": self.protected_url, "method": "GET", "cookies": caps}
+                            self.log_poc_event(
+                                "Token_Replay", req_data,
+                                "Protected resource accessed with logged-out cookie "
+                                "(confirmed this same cookie granted access BEFORE logout too, "
+                                "so this is a real post-logout replay, not an always-public resource)"
+                            )
+                            results["token_replay"] = {"passed": False, "message": "Token valid after logout"}
+                        else:
+                            results["token_replay"] = {"passed": True, "message": "Token invalidated"}
                 except (requests.RequestException, ValueError, KeyError) as e:
                     results["token_replay"] = {"passed": False, "message": f"Logout or Replay connection error: {e}"}
 

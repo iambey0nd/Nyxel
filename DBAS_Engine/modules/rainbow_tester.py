@@ -12,8 +12,14 @@ from modules.base import BaseModule
 
 class RainbowCore:
     """
-    Encapsulates core cryptographic and mathematical operations 
-    for Rainbow Table generation and attacks.
+    reduce_hash/generate_chain implement the real rainbow-table reduction-
+    chain algorithm, but RainbowTesterModule.run() below never calls them —
+    offline rainbow-table cryptanalysis (precomputed hash->plaintext chains
+    to crack a STOLEN hash database) isn't the right tool against a LIVE
+    login endpoint, which is what this module actually tests. Kept for a
+    possible future offline-cracking mode; not dead code to hide, just not
+    wired up, and the module below is named/documented for what it
+    actually does instead of implying chain lookups are happening.
     """
 
     @staticmethod
@@ -39,8 +45,18 @@ class RainbowCore:
 
 class RainbowTesterModule(BaseModule):
     """
-    Tests an endpoint using a pre-computed rainbow table to find Pass-the-Hash vulnerabilities 
-    or weak hash comparisons.
+    Pass-the-Hash / weak-comparison tester: does this login endpoint accept
+    a raw SHA-256 hash of a password IN PLACE OF the actual password? That's
+    real, exploitable evidence of a server comparing client-supplied values
+    against a stored hash without re-hashing the input first (so an
+    attacker who steals the hash database, without ever cracking a single
+    hash, can log in directly).
+
+    This is NOT a rainbow-table lookup/crack against the target (see
+    RainbowCore's docstring) — words are only used as plaintext seeds to
+    derive the hash sent as the password, same as any other wordlist-driven
+    probe. The class name is kept for continuity with existing call sites/
+    reports; "Pass-the-Hash Tester" is the accurate description.
     """
     def __init__(self, target: str, config: dict):
         super().__init__(target, config)
@@ -101,15 +117,33 @@ class RainbowTesterModule(BaseModule):
         # success AND measurably diverges from this baseline, mirroring the
         # baseline-differential pattern used elsewhere (session_auditor's
         # idle-timeout check, ssrf_tester's suggestive-confidence probe).
-        try:
-            baseline_hash = RainbowCore.sha256_hash(os.urandom(16).hex())
-            baseline_resp = self.session.post(
-                target_url, json={"username": self.username, "password": baseline_hash, "hash_auth": True},
-                timeout=5, verify=False,
-            )
-            baseline_status, baseline_text = baseline_resp.status_code, baseline_resp.text
-        except Exception:
-            baseline_status, baseline_text = None, None
+        # One retry: a lone transient timeout/connection blip on just this
+        # probe shouldn't take the whole test's baseline guard down with it
+        # (same discipline cors_checker.py's control probe uses).
+        baseline_status, baseline_text = None, None
+        for _ in range(2):
+            try:
+                baseline_hash = RainbowCore.sha256_hash(os.urandom(16).hex())
+                baseline_resp = self.session.post(
+                    target_url, json={"username": self.username, "password": baseline_hash, "hash_auth": True},
+                    timeout=5, verify=False,
+                )
+                baseline_status, baseline_text = baseline_resp.status_code, baseline_resp.text
+                break
+            except Exception:
+                continue
+
+        if baseline_status is None:
+            # BUG FIX: this used to fall through with diverges_from_baseline
+            # unconditionally True whenever the baseline request failed --
+            # silently disabling the exact guard this whole function exists
+            # for, precisely when the target is unreliable enough that the
+            # real candidate probes below are likely to hit the same
+            # instability. Fail closed instead of fail open: without a real
+            # baseline to compare against, don't claim a hash was accepted.
+            results["message"] = "Could not establish a baseline response (target unreachable/erroring) -- skipping rather than evaluating without a comparison point."
+            self.results = results
+            return results
 
         for word, h in hashes_to_try:
             results["attempts"] += 1
