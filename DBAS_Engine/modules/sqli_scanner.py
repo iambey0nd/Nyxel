@@ -63,6 +63,17 @@ SQL_ERROR_PATTERNS = {
         r"SQLITE_ERROR",
         r"sqlite\.exception",
     ],
+    # Found via a real OWASP Benchmark run: HSQLDB's own error text was
+    # entirely absent from this table, so a genuinely exposed, verbose
+    # SQL error (org.hsqldb.HsqlException / SQLSyntaxErrorException,
+    # fully visible in the response) went completely undetected despite
+    # being as clear-cut as any named-vendor pattern already covered here.
+    "HSQLDB": [
+        r"org\.hsqldb\.",
+        r"hsqlexception",
+        r"malformed string",
+        r"unexpected token.*?required",
+    ],
     "Oracle": [
         r"ora-\d{5}",
         r"oracle.*?driver",
@@ -97,6 +108,13 @@ SQL_ERROR_PATTERNS = {
         r"active_?record::statementinvalid",
         r"pdoexception",
         r"illuminate\\database\\queryexception",
+        # Spring JDBC's own exception wrapper -- vendor-agnostic (wraps
+        # whatever JDBC driver is underneath: HSQLDB, MySQL, Postgres...),
+        # so this catches a Spring-backed app's real SQL error regardless
+        # of which specific database table above does or doesn't have
+        # that vendor's own pattern yet.
+        r"org\.springframework\.jdbc\.(badsqlgrammarexception|uncategorizedsqlexception)",
+        r"java\.sql\.sqlsyntaxerrorexception",
     ],
     "Generic": [
         r"sql syntax.*?error",
