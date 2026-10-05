@@ -339,6 +339,16 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
         description:
           'Tests URL parameters and form fields for OS command injection using a marker-based technique (injects a shell metacharacter sequence that echoes a unique random marker, confirming real execution rather than input reflection) and time-based blind detection for parameters that produce no visible output.',
       },
+      {
+        name: 'LDAP Injection Tester',
+        description:
+          'Tests URL parameters and form fields for LDAP injection — unsanitized input reaching a directory-backed login or search filter — via directory-library error disclosure and boolean-based blind detection.',
+      },
+      {
+        name: 'XPath Injection Tester',
+        description:
+          'Tests URL parameters and form fields for XPath injection — unsanitized input reaching an XML-backed query — via XML-library error disclosure and boolean-based blind detection.',
+      },
     ],
   },
   {

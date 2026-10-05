@@ -203,6 +203,36 @@ CVSS_DATABASE = {
         "cwe": "CWE-78",
         "description": "Time-based blind OS command injection detected"
     },
+    "LDAP_Injection": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-90",
+        "description": "LDAP injection detected via directory-library error disclosure — unsanitized "
+                       "input reaching an LDAP filter"
+    },
+    "LDAP_Injection_Boolean": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-90",
+        "description": "Boolean-based blind LDAP injection detected"
+    },
+    "XPath_Injection": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-643",
+        "description": "XPath injection detected via XML-library error disclosure — unsanitized "
+                       "input reaching an XPath query"
+    },
+    "XPath_Injection_Boolean": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-643",
+        "description": "Boolean-based blind XPath injection detected"
+    },
 
     # XSS Attacks
     "Reflected_XSS": {

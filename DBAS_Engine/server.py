@@ -705,6 +705,8 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
             from modules.lfi_tester import LFITesterModule
             from modules.jwt_tester import JWTTesterModule
             from modules.cmdi_tester import CommandInjectionTesterModule
+            from modules.ldap_injection_tester import LDAPInjectionTesterModule
+            from modules.xpath_injection_tester import XPathInjectionTesterModule
             from modules.file_upload_tester import FileUploadTesterModule
             from modules.smuggling_tester import SmugglingTesterModule
             from modules.distributed_attack_assessor import DistributedAttackAssessorModule
@@ -738,6 +740,8 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 "LFI Tester": LFITesterModule,
                 "JWT Tester": JWTTesterModule,
                 "Command Injection Tester": CommandInjectionTesterModule,
+                "LDAP Injection Tester": LDAPInjectionTesterModule,
+                "XPath Injection Tester": XPathInjectionTesterModule,
                 "File Upload Tester": FileUploadTesterModule,
                 "HTTP Smuggling Tester": SmugglingTesterModule,
                 "Dictionary Attack": DictionaryAttackWrapperModule,

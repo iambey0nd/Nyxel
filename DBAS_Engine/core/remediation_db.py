@@ -400,6 +400,66 @@ REMEDIATION_DB = {
         ]
     },
 
+    "LDAP_Injection": {
+        "title": "Use Parameterized LDAP Filters & Escape Special Characters",
+        "business_impact": "An attacker can manipulate directory search filters to bypass authentication, enumerate arbitrary directory entries, or extract data (usernames, group membership, sometimes password hashes) beyond what the application intends to expose.",
+        "steps": [
+            "Never build an LDAP filter by concatenating user input into a string.",
+            "Use a parameterized/escaping API for your LDAP library (e.g. Java's own escaping utilities, PHP's ldap_escape()) rather than hand-written sanitization.",
+            "Escape RFC 4515 special characters at minimum: ( ) * \\ and the NUL byte.",
+            "Apply least-privilege bind credentials for the application's own directory connection, so a successful injection can't read more than it needs to.",
+        ],
+        "references": [
+            "OWASP LDAP Injection Prevention Cheat Sheet",
+            "CWE-90: Improper Neutralization of Special Elements used in an LDAP Query",
+        ]
+    },
+
+    "LDAP_Injection_Boolean": {
+        "title": "Use Parameterized LDAP Filters & Escape Special Characters",
+        "business_impact": "Even without a visible directory error, an attacker can extract information one true/false answer at a time by observing response differences — the same unauthorized directory access as a direct LDAP injection, just slower to exploit.",
+        "steps": [
+            "Never build an LDAP filter by concatenating user input into a string.",
+            "Use a parameterized/escaping API for your LDAP library rather than hand-written sanitization.",
+            "Escape RFC 4515 special characters at minimum: ( ) * \\ and the NUL byte.",
+            "Ensure search results and error pages don't leak a content/length signal that differs based on filter truth value.",
+        ],
+        "references": [
+            "OWASP LDAP Injection Prevention Cheat Sheet",
+            "CWE-90: LDAP Injection",
+        ]
+    },
+
+    "XPath_Injection": {
+        "title": "Use Parameterized XPath Queries & Validate Input",
+        "business_impact": "An attacker can manipulate an XPath query to bypass authentication checks built on XML data, or read arbitrary nodes from the underlying XML document (user records, configuration, sometimes credentials) beyond what the application intends to expose.",
+        "steps": [
+            "Never build an XPath expression by concatenating user input into a string.",
+            "Use a parameterized XPath API (e.g. Java's XPath.setXPathVariableResolver(), .NET's XPathExpression with parameters) instead of string concatenation.",
+            "Validate and allowlist input against the expected format before it reaches any XML processing code.",
+            "Apply least-privilege access to the underlying XML data source.",
+        ],
+        "references": [
+            "OWASP XPath Injection page",
+            "CWE-643: Improper Neutralization of Data within XPath Expressions",
+        ]
+    },
+
+    "XPath_Injection_Boolean": {
+        "title": "Use Parameterized XPath Queries & Validate Input",
+        "business_impact": "Even without a visible XML/XPath error, an attacker can extract information one true/false answer at a time by observing response differences — the same unauthorized data access as a direct XPath injection, just slower to exploit.",
+        "steps": [
+            "Never build an XPath expression by concatenating user input into a string.",
+            "Use a parameterized XPath API instead of string concatenation.",
+            "Validate and allowlist input against the expected format before it reaches any XML processing code.",
+            "Ensure responses don't leak a content/length signal that differs based on predicate truth value.",
+        ],
+        "references": [
+            "OWASP XPath Injection page",
+            "CWE-643: XPath Injection",
+        ]
+    },
+
     "Reflected_XSS": {
         "title": "Apply WordPress Context-Sensitive Output Escaping",
         "business_impact": "An attacker can craft a link that, when clicked by a victim, executes arbitrary JavaScript in that victim's authenticated session — enabling session-cookie theft, forced actions on the victim's behalf, or credential phishing that appears to come from the legitimate site.",
