@@ -79,6 +79,11 @@ export interface ReportFinding {
   module: string
   metric: string
   severity: Severity | string
+  // Stable identity for this finding GROUP (same name+module+severity) on
+  // this target, independent of timestamp/scan_id -- what "mark as false
+  // positive" suppresses. Absent on reports generated before this field
+  // existed.
+  fingerprint?: string
   cvss_score: number
   cvss_vector: string
   cwe: string
@@ -113,8 +118,25 @@ export interface ExecutiveSummary {
   low: number
   info: number
   risk_rating: string
+  // Findings previously marked false-positive/accepted-risk for this
+  // target that were hidden from this summary. Absent on reports
+  // generated before this field existed.
+  suppressed_findings?: number
   summary_text: string
   compliance_coverage: Record<string, ComplianceFramework>
+}
+
+export type SuppressionStatus = 'false_positive' | 'accepted_risk'
+
+export interface SuppressionEntry {
+  fingerprint: string
+  vuln_name: string
+  module: string
+  severity: Severity | string
+  status: SuppressionStatus
+  note: string
+  created_by: string | null
+  created_at: string
 }
 
 export interface HistoryEntry {

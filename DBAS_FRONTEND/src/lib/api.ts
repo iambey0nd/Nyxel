@@ -18,6 +18,8 @@ import type {
   ScanStartRequest,
   ScanStatusResponse,
   Severity,
+  SuppressionEntry,
+  SuppressionStatus,
   SupplyChainDependency,
   SystemStats,
 } from './types'
@@ -88,6 +90,30 @@ export const api = {
   getHistory: () => apiFetch<HistoryEntry[]>('/api/scan/history'),
 
   getHistoryItem: (scanId: string) => apiFetch<HistoryEntry>(`/api/scan/history/${scanId}`),
+
+  getSuppressions: (target: string) =>
+    apiFetch<{ target: string; suppressions: SuppressionEntry[] }>(
+      `/api/findings/suppressions?target=${encodeURIComponent(target)}`
+    ),
+
+  suppressFinding: (req: {
+    target: string
+    vuln_name: string
+    module: string
+    severity: string
+    status?: SuppressionStatus
+    note?: string
+  }) =>
+    apiFetch<{ message: string; entry: SuppressionEntry }>('/api/findings/suppress', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  unsuppressFinding: (target: string, fingerprint: string) =>
+    apiFetch<{ message: string }>(
+      `/api/findings/suppress/${fingerprint}?target=${encodeURIComponent(target)}`,
+      { method: 'DELETE' }
+    ),
 
   getSystemStats: () => apiFetch<SystemStats>('/api/system/stats'),
 

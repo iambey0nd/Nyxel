@@ -1,8 +1,9 @@
 import { Link, useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, FileCode2, Globe2, ShieldCheck } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, EyeOff, FileCode2, Globe2, ShieldCheck, Undo2 } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody } from '../components/ui/Card'
+import { Button } from '../components/ui/Button'
 import { SeverityBadge, Badge } from '../components/ui/Badge'
 import { Tabs } from '../components/ui/Tabs'
 import { CodeBlock } from '../components/ui/CodeBlock'
@@ -31,6 +32,7 @@ function requestAsCurl(evidence: PocEntry['request_data']): string {
 export function FindingDetailPage() {
   const { scanId, findingIndex } = useParams<{ scanId: string; findingIndex: string }>()
   const index = Number(findingIndex)
+  const queryClient = useQueryClient()
 
   const { data: entry, isLoading: loadingEntry } = useQuery({
     queryKey: ['history-item', scanId],
@@ -43,6 +45,29 @@ export function FindingDetailPage() {
     queryFn: () => api.getPocReport(scanId),
     enabled: !!scanId,
     retry: false,
+  })
+
+  const { data: suppressionsData } = useQuery({
+    queryKey: ['suppressions', entry?.target],
+    queryFn: () => api.getSuppressions(entry!.target),
+    enabled: !!entry?.target,
+  })
+
+  const suppress = useMutation({
+    mutationFn: (status: 'false_positive' | 'accepted_risk') =>
+      api.suppressFinding({
+        target: entry!.target,
+        vuln_name: entry!.findings[index].name,
+        module: entry!.findings[index].module,
+        severity: String(entry!.findings[index].severity),
+        status,
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['suppressions', entry?.target] }),
+  })
+
+  const unsuppress = useMutation({
+    mutationFn: (fingerprint: string) => api.unsuppressFinding(entry!.target, fingerprint),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['suppressions', entry?.target] }),
   })
 
   if (loadingEntry) {
@@ -69,6 +94,9 @@ export function FindingDetailPage() {
   )
   const isChain = finding.name.startsWith('ExploitChain_')
   const title = finding.name.replace(/^ExploitChain_/, '').replace(/_/g, ' ')
+  const currentSuppression = finding.fingerprint
+    ? suppressionsData?.suppressions.find((s) => s.fingerprint === finding.fingerprint)
+    : undefined
 
   const tabs = [
     {
@@ -204,8 +232,58 @@ export function FindingDetailPage() {
                   {finding.confidence}% confidence
                 </Badge>
               )}
+              {currentSuppression && (
+                <Badge tone="muted">
+                  <EyeOff className="size-3" />
+                  {currentSuppression.status === 'false_positive' ? 'Marked False Positive' : 'Accepted Risk'}
+                </Badge>
+              )}
             </div>
-            <h2 className="text-xl font-bold text-text">{title}</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-bold text-text">{title}</h2>
+              {finding.fingerprint && (
+                <div className="flex gap-2">
+                  {currentSuppression ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<Undo2 className="size-3.5" />}
+                      loading={unsuppress.isPending}
+                      onClick={() => unsuppress.mutate(currentSuppression.fingerprint)}
+                    >
+                      Unsuppress
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<EyeOff className="size-3.5" />}
+                        loading={suppress.isPending}
+                        onClick={() => suppress.mutate('false_positive')}
+                      >
+                        Mark False Positive
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={suppress.isPending}
+                        onClick={() => suppress.mutate('accepted_risk')}
+                      >
+                        Accept Risk
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            {currentSuppression?.note && (
+              <p className="text-xs text-text-muted">Note: {currentSuppression.note}</p>
+            )}
+            <p className="text-xs text-text-muted">
+              Marking this hides it from future scans of this target — the finding stays in this report, but a
+              rescan won't report it again unless you unsuppress it.
+            </p>
             <Tabs tabs={tabs} />
           </CardBody>
         </Card>

@@ -1,6 +1,7 @@
 from core.remediation_db import get_remediation
 from core.cvss_scorer import get_cvss, classify_score
 from core.compliance_mapper import get_compliance_mappings, summarize_compliance_coverage
+from core.suppression_store import compute_fingerprint, load_suppressed_fingerprints
 import json
 import html
 import os
@@ -597,6 +598,13 @@ class ReportManager:
         """
         counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
 
+        # Findings an operator already reviewed and marked false-positive/
+        # accepted-risk for this exact target on a prior scan -- loaded
+        # once per report rather than per-finding, since it's the same set
+        # for the whole target.
+        suppressed_fingerprints = load_suppressed_fingerprints(target) if target else set()
+        suppressed_count = 0
+
         # (vuln_name, module, severity) -> finding dict, built incrementally
         grouped = {}
         group_order = []
@@ -623,6 +631,18 @@ class ReportManager:
                     sev_key = "info"
 
                 group_key = (vuln_name, mod_name, sev_key)
+                fingerprint = compute_fingerprint(target or "", vuln_name, mod_name, sev_key)
+                if fingerprint in suppressed_fingerprints:
+                    # An operator already reviewed and dismissed this exact
+                    # finding (same vuln/module/severity) on this target in
+                    # a prior scan -- the raw PoC event is still preserved
+                    # verbatim in the report's separate proof_of_concepts
+                    # section, so suppression hides it from the executive
+                    # summary/findings list without silently destroying the
+                    # evidence trail.
+                    suppressed_count += 1
+                    continue
+
                 if group_key not in grouped:
                     cvss_data = get_cvss(vuln_name, severity_override=severity)
                     rem_data = get_remediation(vuln_name, target)
@@ -631,6 +651,7 @@ class ReportManager:
                         "name": vuln_name,
                         "module": mod_name,
                         "severity": severity,
+                        "fingerprint": fingerprint,
                         "cvss": cvss_data,
                         "remediation": rem_data,
                         "compliance": compliance_data,
@@ -711,9 +732,12 @@ class ReportManager:
             "low": counts["low"],
             "info": counts["info"],
             "risk_rating": risk,
+            "suppressed_findings": suppressed_count,
             "summary_text": f"DBAS completed the security audit and identified {total} finding(s). "
-            f"The maximum severity level detected is {risk}. "
-            f"Critical and High findings should be remediated immediately.",
+            f"The maximum severity level detected is {risk}."
+            + (f" {suppressed_count} additional finding(s) previously marked false-positive/accepted-risk "
+               f"for this target were suppressed from this summary." if suppressed_count else "")
+            + " Critical and High findings should be remediated immediately.",
             # What this scan's actual findings imply for the client's compliance
             # obligations — built strictly from findings produced this run, not a
             # static claim of blanket framework coverage. See compliance_mapper.py.
@@ -734,6 +758,7 @@ class ReportManager:
                 "module": f["module"],
                 "metric": f["metric"],
                 "severity": f["severity"],
+                "fingerprint": f.get("fingerprint"),
                 "affected_count": f.get("affected_count", 1),
                 "representative_url": f.get("representative_url", target),
                 "cvss_score": f["cvss"]["score"],

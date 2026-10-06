@@ -27,6 +27,7 @@ from slowapi.middleware import SlowAPIMiddleware
 # Import DBASEngine from core
 from core.orchestrator import DBASEngine
 from core.rate_limit import limiter
+from core.suppression_store import add_suppression, remove_suppression, list_suppressions
 from core.auth.db import init_db
 from core.auth.security import decode_access_token
 from core.auth.dependencies import SESSION_COOKIE_NAME
@@ -1037,6 +1038,13 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
     scans[scan_id].authorization = authorization
     if os.path.isdir(req.target):
         scanned_targets.add(os.path.abspath(req.target))
+    else:
+        # A bare URL (DAST) target has no filesystem path to canonicalize --
+        # tracked verbatim so the findings-suppression endpoints below can
+        # verify a suppression write is for a target this server has
+        # actually scanned, the same ownership check SAST triage already
+        # does for directory targets.
+        scanned_targets.add(req.target)
     task = asyncio.create_task(run_scan_task(req, scan_id))
     scans[scan_id].active_task = task
     return {"message": "Scan started successfully.", "scan_id": scan_id, "status": "running"}
@@ -1541,6 +1549,15 @@ class SastTriageRequest(BaseModel):
     fingerprint: str
 
 
+class FindingSuppressRequest(BaseModel):
+    target: str
+    vuln_name: str
+    module: str
+    severity: str
+    status: str = "false_positive"  # or "accepted_risk"
+    note: str = ""
+
+
 class ChatMessage(BaseModel):
     role: str  # "user" | "model"
     text: str
@@ -1838,6 +1855,54 @@ def sast_triage(req: SastTriageRequest):
                 status_code=500, detail=f"Failed to write triage file: {e}")
     else:
         return {"message": "Fingerprint is already ignored.", "ignored_fingerprints": fingerprints}
+
+
+def _check_target_was_scanned(target: str):
+    """Shared ownership check for the DAST findings-suppression endpoints
+    below -- same rationale as sast_triage's own check: without this, the
+    suppression store is an arbitrary-write primitive for any target
+    string, scanned by this server or not."""
+    abs_dir = os.path.abspath(target) if os.path.isdir(target) else target
+    if abs_dir not in scanned_targets:
+        raise HTTPException(
+            status_code=403,
+            detail="Target has not been scanned by this server; refusing to write suppression state for it.")
+
+
+@app.post("/api/findings/suppress", dependencies=[Depends(verify_api_key)])
+def suppress_finding(req: FindingSuppressRequest):
+    """Marks a finding (identified by vuln_name + module + severity, the
+    same granularity report_manager.py's own finding grouping uses) as a
+    false positive or accepted risk for `target`. Persists across future
+    scans of this target -- see core/suppression_store.py."""
+    _check_target_was_scanned(req.target)
+    if req.status not in ("false_positive", "accepted_risk"):
+        raise HTTPException(status_code=400, detail="status must be 'false_positive' or 'accepted_risk'.")
+    entry = add_suppression(
+        req.target, req.vuln_name, req.module, req.severity,
+        status=req.status, note=req.note,
+    )
+    return {"message": "Finding suppressed for future scans.", "entry": entry}
+
+
+@app.get("/api/findings/suppressions", dependencies=[Depends(verify_api_key)])
+def get_suppressions(target: str):
+    """Lists current suppressions for `target`, for the UI to show which
+    findings are already dismissed (and let an operator undo one)."""
+    _check_target_was_scanned(target)
+    return {"target": target, "suppressions": list_suppressions(target)}
+
+
+@app.delete("/api/findings/suppress/{fingerprint}", dependencies=[Depends(verify_api_key)])
+def unsuppress_finding(fingerprint: str, target: str):
+    """Undo -- a finding marked suppressed by mistake, or a risk the
+    business no longer accepts, goes back to being reported on the next
+    scan."""
+    _check_target_was_scanned(target)
+    removed = remove_suppression(target, fingerprint)
+    if not removed:
+        raise HTTPException(status_code=404, detail="No suppression found for that target/fingerprint.")
+    return {"message": "Suppression removed; this finding will be reported again on future scans."}
 
 
 @app.get("/dashboard", response_class=HTMLResponse)

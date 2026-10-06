@@ -85,7 +85,14 @@ export function ReportPage() {
                 <p className="mt-1.5 text-2xl font-bold text-text">{s[key]}</p>
               </div>
             ))}
-            <p className="ml-auto max-w-sm text-sm text-text-secondary">{s.summary_text}</p>
+            <p className="ml-auto max-w-sm text-sm text-text-secondary">
+              {s.summary_text}
+              {!!s.suppressed_findings && (
+                <span className="mt-1 block text-xs text-text-muted">
+                  {s.suppressed_findings} finding(s) hidden (marked false-positive/accepted-risk on a prior scan)
+                </span>
+              )}
+            </p>
           </CardBody>
         </Card>
 
