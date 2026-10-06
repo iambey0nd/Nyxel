@@ -119,3 +119,5 @@ For secure cloud deployments, configure the following environment variables on t
 | `DBAS_API_KEY` | Enforces header validation (`X-API-Key`) on all trigger requests | `""` (Open/Dev Mode) |
 | `DBAS_MAX_SCANS` | Limits the maximum number of concurrent running scan threads | `3` |
 | `DBAS_ALLOWED_ORIGINS` | Permitted CORS domains (comma separated) | Localhost ranges |
+
+See **[OPERATIONS.md](OPERATIONS.md)** for the day-2 runbook: health checks, logs, backing up/restoring the auth database, and common failure modes.

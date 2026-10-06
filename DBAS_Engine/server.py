@@ -67,6 +67,60 @@ app.include_router(github_router.router)
 app.include_router(integrations_router.router)
 
 
+@app.get("/api/health")
+def health_check():
+    """
+    Unauthenticated health check for uptime monitors / load balancers /
+    container orchestrators. Deliberately has NO Depends(verify_api_key)
+    or Depends(require_scan_write_access) -- every other /api/* route
+    requires the API key (once DBAS_API_KEY is set) or a session
+    specifically so an external monitor can ask "is this process up and
+    able to serve requests" without holding a credential at all.
+
+    Reports only coarse ok/degraded status and which named check failed --
+    never the underlying exception text verbatim, since a raw DB-connection
+    error can embed the connection string (including its password) in some
+    drivers' error messages, and this route is reachable with no auth.
+    """
+    checks = {}
+
+    # Auth database -- optional infrastructure for scan execution itself
+    # (see _init_auth_db's own comment: scans work without it), so
+    # "unreachable" is reported as one check result, not escalated to an
+    # overall failure that would make a load balancer pull a healthy
+    # scanning node just because Postgres hiccuped.
+    try:
+        from core.auth.db import engine
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception:
+        checks["database"] = "unreachable"
+
+    # Reports directory -- scan execution genuinely depends on this being
+    # writable; every completed scan writes its report here.
+    try:
+        reports_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
+        os.makedirs(reports_dir, exist_ok=True)
+        probe_path = os.path.join(reports_dir, ".health_check_probe")
+        with open(probe_path, "w") as f:
+            f.write("ok")
+        os.remove(probe_path)
+        checks["reports_directory"] = "ok"
+    except Exception:
+        checks["reports_directory"] = "error"
+
+    overall = "ok" if checks["reports_directory"] == "ok" else "degraded"
+
+    return {
+        "status": overall,
+        "checks": checks,
+        "active_scans": sum(1 for s in scans.values() if s.status == "running"),
+        "auth_configured": is_production_mode(),
+    }
+
+
 @app.on_event("startup")
 def _init_auth_db():
     # Best-effort, matching this codebase's existing pattern for optional

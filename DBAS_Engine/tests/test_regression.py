@@ -1189,5 +1189,27 @@ class TestScanWriteAccessRBAC(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
 
 
+class TestHealthEndpoint(unittest.TestCase):
+    """
+    /api/health must be reachable with NO credentials at all (an external
+    uptime monitor has none), and must never leak a raw exception string
+    that could embed a DB connection string/password -- only a coarse
+    ok/degraded status and which named check failed.
+    """
+
+    def test_health_check_requires_no_auth_and_reports_structured_status(self):
+        from fastapi.testclient import TestClient
+        import server as server_module
+
+        client = TestClient(server_module.app)
+        r = client.get("/api/health")  # deliberately no X-API-Key header, no session cookie
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertIn(body["status"], ("ok", "degraded"))
+        self.assertIn(body["checks"]["reports_directory"], ("ok", "error"))
+        self.assertIn(body["checks"]["database"], ("ok", "unreachable"))
+        self.assertIsInstance(body["active_scans"], int)
+
+
 if __name__ == "__main__":
     unittest.main()
