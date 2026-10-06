@@ -81,6 +81,28 @@ def _init_auth_db():
         print(f"[!] Warning: could not initialize auth database ({e}). "
               f"/api/auth/* and /api/team/* will be unavailable until the database "
               f"is reachable -- see docker-compose.dev.yml. Scan functionality is unaffected.")
+
+
+@app.on_event("startup")
+def _warn_if_api_key_unset():
+    # The dev-mode no-op in verify_api_key() is a deliberate, documented
+    # tradeoff (see its own docstring) -- but a README note an operator has
+    # to go looking for is easy to miss when standing up a real deployment,
+    # and this server's own scan reports can contain operator-supplied
+    # secrets in plaintext by design (session cookies, test-account
+    # passwords -- see report_manager.py's file-permission hardening for
+    # that). Printing this loudly at every startup, not just documenting it
+    # once, is the cheap insurance against "we forgot to set DBAS_API_KEY
+    # before exposing this past localhost."
+    if not os.getenv("DBAS_API_KEY", ""):
+        print(
+            "=" * 78 + "\n"
+            "[!] WARNING: DBAS_API_KEY is not set -- every API endpoint is UNAUTHENTICATED.\n"
+            "    This is fine for local/dev use on your own machine. Before exposing this\n"
+            "    server to a network, a team, or the internet, set DBAS_API_KEY (see the\n"
+            "    README's 'Production Deployment Configuration' section).\n"
+            + "=" * 78
+        )
 # API Key Authentication Setup
 API_KEY_NAME = "X-API-Key"
 api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)

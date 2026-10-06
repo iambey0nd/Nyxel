@@ -2,6 +2,9 @@
 .authorization_signing_key
 # Local key for signing session JWTs -- never commit this either.
 .jwt_signing_key
+# Local key for encrypting secrets DBAS's own DB stores at rest (e.g.
+# notification-integration webhook URLs) -- never commit this either.
+.secrets_encryption_key
 # GitHub App private key -- if you save the downloaded .pem file here
 # (GITHUB_APP_PRIVATE_KEY_PATH), never commit it.
 *.pem

@@ -14,8 +14,24 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
+from sqlalchemy.types import TypeDecorator
 
 from .db import Base
+from .crypto import encrypt_secret, decrypt_secret
+
+
+class EncryptedString(TypeDecorator):
+    """A String column that's encrypted at rest (see crypto.py) and
+    transparently decrypted back to plaintext in Python -- every existing
+    call site that reads/writes this column keeps working unchanged."""
+    impl = String
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return encrypt_secret(value)
+
+    def process_result_value(self, value, dialect):
+        return decrypt_secret(value)
 
 ROLES = ("admin", "analyst", "viewer")
 INVITE_EXPIRY_DAYS = 7
@@ -202,7 +218,10 @@ class NotificationIntegration(Base):
     user = relationship("User")
     type = Column(String, nullable=False)  # "slack" | "webhook"
     name = Column(String, nullable=False)  # operator-chosen label, e.g. "Security channel"
-    url = Column(String, nullable=False)
+    # Encrypted at rest -- a Slack incoming-webhook or generic webhook URL
+    # is a bearer-token-equivalent secret (whoever holds it can post into
+    # that channel/receiver), not an identifier. See crypto.py.
+    url = Column(EncryptedString, nullable=False)
     min_severity = Column(String, nullable=False, default="Info")  # one of _SEVERITY_ORDER
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -216,12 +235,28 @@ class NotificationIntegration(Base):
         except ValueError:
             return True  # an unrecognized severity label fails open (notify) rather than silently never firing
 
+    def masked_url(self) -> str:
+        """Scheme+host visible (enough to recognize which integration this
+        is), path/query redacted -- for a Slack incoming-webhook URL that's
+        exactly where the actual bearer-token-equivalent secret lives.
+        Shown to every team member via to_public_dict() instead of the raw
+        URL; the real self.url is still used server-side to actually send
+        notifications."""
+        from urllib.parse import urlparse
+        try:
+            parsed = urlparse(self.url)
+            if not parsed.scheme or not parsed.netloc:
+                return "***"
+            return f"{parsed.scheme}://{parsed.netloc}/***"
+        except Exception:
+            return "***"
+
     def to_public_dict(self) -> dict:
         return {
             "id": self.id,
             "type": self.type,
             "name": self.name,
-            "url": self.url,
+            "url": self.masked_url(),
             "min_severity": self.min_severity,
             "active": self.active,
             "created_at": self.created_at.isoformat() if self.created_at else None,

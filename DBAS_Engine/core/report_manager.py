@@ -568,6 +568,20 @@ class ReportManager:
         self.output_dir = output_dir
         if not os.path.exists(self.output_dir):
             os.makedirs(self.output_dir)
+        # Reports routinely contain operator-supplied secrets verbatim --
+        # a PoC event proving session fixation or IDOR cross-session access
+        # has to include the real session cookie it was demonstrated with,
+        # and fairness_tester.py's false-positive-block PoC includes the
+        # real test-account password. Restricting this directory (and every
+        # file written into it, see _secure_file below) to owner-only is
+        # the same protection this codebase already gives the JWT signing
+        # key (core/auth/security.py) -- reports deserve no less, since
+        # they're the one place these specific secrets land on disk in
+        # plaintext by design.
+        try:
+            os.chmod(self.output_dir, 0o700)
+        except OSError:
+            pass
         # Optional LLMValidator instance (core/llm_validator.py). When set,
         # _compile_executive_summary() gets one AI-reviewed verdict per
         # GROUPED finding (not per raw occurrence -- a run with 236 instances
@@ -578,6 +592,15 @@ class ReportManager:
         # inconsistent, API calls.
         self.llm_validator = llm_validator
         self._llm_validation_cache = {}
+
+    @staticmethod
+    def _secure_file(path):
+        """Owner-only permissions for a just-written report/PDF file --
+        see __init__'s comment on why these files need this."""
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
 
     def _compile_executive_summary(self, all_pocs, target=None):
         """Aggregate PoCs to build severity counts and risk rating.
@@ -792,6 +815,7 @@ class ReportManager:
             self.output_dir, f"dbas_report_{timestamp}.json")
         with open(file_path, "w") as f:
             json.dump(report_data, f, indent=4)
+        self._secure_file(file_path)
 
         # Append to historical scan database
         try:
@@ -826,6 +850,7 @@ class ReportManager:
 
             with open(history_file, "w") as f:
                 json.dump(history_list, f, indent=4)
+            self._secure_file(history_file)
         except Exception as e:
             print(f"[!] Warning: Failed to save scan to history database: {e}")
 
@@ -904,6 +929,7 @@ class ReportManager:
 
         with open(file_path, "w") as f:
             f.write(html_content)
+        self._secure_file(file_path)
 
         return file_path
 
@@ -1401,6 +1427,7 @@ class ReportManager:
             canvas.restoreState()
             
         doc.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
+        self._secure_file(file_path)
         return file_path
 
     def generate_poc_pdf_report(self, target, all_pocs, metadata=None):
@@ -1783,6 +1810,7 @@ class ReportManager:
             canvas.restoreState()
 
         doc.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
+        self._secure_file(file_path)
         return file_path
 
     def generate_remediation_pdf_report(self, target, all_pocs, metadata=None):
@@ -1992,4 +2020,5 @@ class ReportManager:
             canvas.restoreState()
 
         doc.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
+        self._secure_file(file_path)
         return file_path
