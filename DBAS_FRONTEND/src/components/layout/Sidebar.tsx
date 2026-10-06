@@ -8,7 +8,6 @@ import {
   GitPullRequest,
   Boxes,
   Container,
-  MessageSquare,
   GitBranch,
   Globe,
   Radar,
@@ -45,8 +44,7 @@ const GROUPS: NavItem[][] = [
   ],
   [
     { to: '/supply-chain', label: 'Supply Chain', icon: Boxes },
-    { to: '/containers', label: 'Containers', icon: Container },
-    { to: '/chat', label: 'Chat', icon: MessageSquare },
+    { label: 'Containers', icon: Container, locked: true },
   ],
   [
     { to: '/repositories', label: 'Repositories', icon: GitBranch },

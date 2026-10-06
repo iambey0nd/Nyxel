@@ -14,8 +14,7 @@ from urllib.parse import urlparse
 from typing import Dict, Any, List, Optional
 from dotenv import load_dotenv
 # Loads DBAS_Engine/.env (gitignored, never committed) into the process
-# environment -- e.g. GEMINI_API_KEY for core/ai_chat.py. Must run before
-# any os.getenv() call below that depends on it.
+# environment. Must run before any os.getenv() call below that depends on it.
 load_dotenv()
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Depends, Query, Cookie, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -1115,6 +1114,13 @@ async def _notify_scan_completed(target: str, scan_id: str) -> None:
 @app.post("/api/scan/start", dependencies=[Depends(require_scan_write_access)])
 @limiter.limit("10/minute")
 async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Depends(require_scan_write_access)):
+    # Containers (trivy image scanning) is temporarily locked -- under
+    # review, not ready for general use yet. The UI already hides its nav
+    # entry (see Sidebar.tsx), but this gate is what actually stops a
+    # direct API call from bypassing that and still running one.
+    if req.scan_mode == "CONTAINER":
+        raise HTTPException(status_code=423, detail="Container scanning is temporarily locked pending review.")
+
     # Enforce capacity limit to prevent server thread exhaustion
     max_scans = int(os.getenv("DBAS_MAX_SCANS", "3"))
     active_scans = sum(1 for s in scans.values() if s.status == "running")
@@ -1712,44 +1718,6 @@ class FindingSuppressRequest(BaseModel):
     severity: str
     status: str = "false_positive"  # or "accepted_risk"
     note: str = ""
-
-
-class ChatMessage(BaseModel):
-    role: str  # "user" | "model"
-    text: str
-
-
-class ChatRequest(BaseModel):
-    message: str
-    history: List[ChatMessage] = []
-    # Optional: ground the assistant in a specific scan's findings.
-    scan_id: Optional[str] = None
-
-
-@app.post("/api/chat", dependencies=[Depends(verify_api_key)])
-@limiter.limit("15/minute")
-def chat(request: Request, req: ChatRequest):
-    from core.ai_chat import ask, AIChatError
-
-    context = None
-    if req.scan_id:
-        history_file = "reports/history_db.json"
-        if os.path.exists(history_file):
-            try:
-                with open(history_file, "r") as f:
-                    history = json.load(f)
-                entry = next((h for h in history if h.get("scan_id") == req.scan_id), None)
-                if entry:
-                    context = {"target": entry.get("target"), "findings": entry.get("findings", [])}
-            except Exception:
-                pass  # chat still works without scan grounding if history can't be read
-
-    try:
-        reply = ask(req.message, history=[h.model_dump() for h in req.history], context=context)
-    except AIChatError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-
-    return {"reply": reply}
 
 
 @app.get("/api/scan/history", dependencies=[Depends(verify_api_key)])
