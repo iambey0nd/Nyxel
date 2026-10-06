@@ -151,6 +151,75 @@ def verify_api_key(
     return supplied
 
 
+def require_scan_write_access(
+    api_key: str = Depends(api_key_header),
+    api_key_qs: Optional[str] = Query(None, alias="api_key"),
+    dbas_session: Optional[str] = Cookie(default=None),
+):
+    """
+    Same gate as verify_api_key, PLUS a role check for the session path.
+
+    Bug found by review: every scan-mutating route (start/stop a scan,
+    import/upload a codebase, suppress a finding) was gated by
+    verify_api_key alone, which only asks "does this caller have the
+    shared API key, OR a session cookie that merely DECODES (valid
+    signature, not expired)?" -- it never checks WHICH role that session
+    belongs to, and never re-checks the DB (a deactivated account's
+    still-unexpired JWT would also pass). That let a logged-in `viewer`
+    account -- documented in core/auth/models.py as "read-only... Cannot
+    start/stop scans" -- actually start scans, stop scans, import/upload
+    codebases, and suppress findings, identically to admin/analyst. The
+    per-user RBAC system (require_role, used correctly by
+    core/auth/router.py's team-management routes) was simply never wired
+    into these specific endpoints, which predate per-user roles and still
+    only had the deployment-level API-key gate.
+
+    An API-key caller is intentionally NOT subject to this role check --
+    see core/auth/dependencies.py's own design note: the shared API key
+    is a deployment-level secret for automation/CLI callers that have no
+    user account at all, and stays exactly as unrestricted as before
+    per-user roles existed. Only the user-session path gets the added
+    role check, layered on top of (not replacing) verify_api_key's
+    existing gate.
+    """
+    expected_key = os.getenv("DBAS_API_KEY", "")
+    supplied = api_key or api_key_qs or ""
+    key_valid = bool(expected_key) and hmac.compare_digest(supplied, expected_key)
+
+    if key_valid:
+        return supplied
+
+    if dbas_session:
+        payload = decode_access_token(dbas_session)
+        if payload:
+            from core.auth.db import SessionLocal
+            from core.auth.models import User
+            db = SessionLocal()
+            try:
+                # Fresh DB lookup, not the stale role claim baked into the
+                # JWT at login time -- a role change or deactivation must
+                # take effect immediately, same as get_current_user already
+                # does for the /api/auth/* and /api/team/* routes.
+                user = db.query(User).filter(User.id == payload.get("sub")).first()
+                if user and user.is_active and user.role in ("admin", "analyst"):
+                    return supplied
+                if user and user.is_active:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="This action requires the admin or analyst role; your account is a viewer.")
+            finally:
+                db.close()
+
+    if expected_key:
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid or missing X-API-Key (header or api_key query param), and no valid login session.")
+
+    # Dev mode: no DBAS_API_KEY configured at all -- unchanged no-op behavior
+    # for a trusted local machine, same as before user auth existed.
+    return supplied
+
+
 def is_production_mode() -> bool:
     """True once an operator has configured DBAS_API_KEY, i.e. opted into the
     production hardening path. Used to require an explicit scan_id (instead of
@@ -171,7 +240,7 @@ os.makedirs(UPLOADS_DIR, exist_ok=True)
 MAX_UPLOAD_BYTES = 150 * 1024 * 1024  # 150MB
 
 
-@app.post("/api/scan/upload-codebase", dependencies=[Depends(verify_api_key)])
+@app.post("/api/scan/upload-codebase", dependencies=[Depends(require_scan_write_access)])
 @limiter.limit("10/minute")
 async def upload_codebase(request: Request, file: UploadFile = File(...)):
     """Accepts a .zip of a codebase for a SAST (Code Review) scan and extracts
@@ -232,7 +301,7 @@ class ImportGithubRepoRequest(BaseModel):
     branch: str = ""  # empty -> use the repo's default branch
 
 
-@app.post("/api/scan/import-github-repo", dependencies=[Depends(verify_api_key)])
+@app.post("/api/scan/import-github-repo", dependencies=[Depends(require_scan_write_access)])
 @limiter.limit("10/minute")
 async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
     """Downloads a connected GitHub repo and extracts it into the exact
@@ -979,9 +1048,9 @@ async def _notify_scan_completed(target: str, scan_id: str) -> None:
         print(f"[!] _notify_scan_completed failed unexpectedly (scan itself is unaffected): {e}")
 
 
-@app.post("/api/scan/start", dependencies=[Depends(verify_api_key)])
+@app.post("/api/scan/start", dependencies=[Depends(require_scan_write_access)])
 @limiter.limit("10/minute")
-async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Depends(verify_api_key)):
+async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Depends(require_scan_write_access)):
     # Enforce capacity limit to prevent server thread exhaustion
     max_scans = int(os.getenv("DBAS_MAX_SCANS", "3"))
     active_scans = sum(1 for s in scans.values() if s.status == "running")
@@ -1072,7 +1141,7 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
     return {"message": "Scan started successfully.", "scan_id": scan_id, "status": "running"}
 
 
-@app.post("/api/scan/stop", dependencies=[Depends(verify_api_key)])
+@app.post("/api/scan/stop", dependencies=[Depends(require_scan_write_access)])
 def stop_scan(scan_id: Optional[str] = None):
     target_state = get_current_scan_state(scan_id)
     if target_state.status != "running":
@@ -1840,7 +1909,7 @@ def get_supply_chain_findings():
     return {"dependencies": deps}
 
 
-@app.post("/api/sast/triage", dependencies=[Depends(verify_api_key)])
+@app.post("/api/sast/triage", dependencies=[Depends(require_scan_write_access)])
 def sast_triage(req: SastTriageRequest):
     if not os.path.isdir(req.target):
         raise HTTPException(
@@ -1891,7 +1960,7 @@ def _check_target_was_scanned(target: str):
             detail="Target has not been scanned by this server; refusing to write suppression state for it.")
 
 
-@app.post("/api/findings/suppress", dependencies=[Depends(verify_api_key)])
+@app.post("/api/findings/suppress", dependencies=[Depends(require_scan_write_access)])
 def suppress_finding(req: FindingSuppressRequest):
     """Marks a finding (identified by vuln_name + module + severity, the
     same granularity report_manager.py's own finding grouping uses) as a
@@ -1915,7 +1984,7 @@ def get_suppressions(target: str):
     return {"target": target, "suppressions": list_suppressions(target)}
 
 
-@app.delete("/api/findings/suppress/{fingerprint}", dependencies=[Depends(verify_api_key)])
+@app.delete("/api/findings/suppress/{fingerprint}", dependencies=[Depends(require_scan_write_access)])
 def unsuppress_finding(fingerprint: str, target: str):
     """Undo -- a finding marked suppressed by mistake, or a risk the
     business no longer accepts, goes back to being reported on the next

@@ -1092,5 +1092,102 @@ class TestOrchestratorResilience(unittest.TestCase):
         self.assertEqual(result_b, {"ok": True}, "A sibling module's result was lost when another module crashed")
 
 
+class TestScanWriteAccessRBAC(unittest.TestCase):
+    """
+    Regression target: every scan-mutating route (start/stop a scan,
+    import/upload a codebase, suppress a finding) was gated by
+    verify_api_key alone, which only checks "does this caller have the
+    shared API key, OR a session cookie that merely DECODES?" -- never
+    which ROLE that session belongs to. A logged-in `viewer` account --
+    documented in core/auth/models.py as "read-only... Cannot start/stop
+    scans" -- could actually start/stop scans, import/upload codebases,
+    and suppress findings, identically to admin/analyst. Fixed with
+    require_scan_write_access (server.py), which adds a fresh-DB role
+    check for the session path while leaving the API-key path (CLI/
+    automation callers with no user account) untouched by design.
+
+    Needs the real Postgres dev instance (core/auth's actual DB) to
+    create test users and log in through the real FastAPI app -- skips
+    gracefully if it's not reachable, the same "optional infrastructure"
+    posture server.py's own _init_auth_db() startup hook takes, rather
+    than making the whole regression suite depend on Postgres being up.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from core.auth.db import SessionLocal, engine
+            from sqlalchemy import text
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except Exception as e:
+            raise unittest.SkipTest(f"Postgres dev instance not reachable ({e}) -- skipping RBAC integration test.")
+
+        from core.auth.models import User
+        from core.auth.security import hash_password
+        import uuid
+
+        cls.db = SessionLocal()
+        cls.viewer_email = "regression-test-viewer@example.com"
+        cls.analyst_email = "regression-test-analyst@example.com"
+        cls.password = "RegressionTest123!"
+        for email, role in [(cls.viewer_email, "viewer"), (cls.analyst_email, "analyst")]:
+            existing = cls.db.query(User).filter(User.email == email).first()
+            if existing:
+                cls.db.delete(existing)
+                cls.db.commit()
+            u = User(id=uuid.uuid4().hex, email=email, name="Regression Test",
+                      hashed_password=hash_password(cls.password), role=role, is_active=True)
+            cls.db.add(u)
+        cls.db.commit()
+
+        from fastapi.testclient import TestClient
+        import server as server_module
+        cls.client = TestClient(server_module.app)
+
+    @classmethod
+    def tearDownClass(cls):
+        if not hasattr(cls, "db"):
+            return  # setUpClass skipped before creating this
+        from core.auth.models import User
+        for email in (cls.viewer_email, cls.analyst_email):
+            u = cls.db.query(User).filter(User.email == email).first()
+            if u:
+                cls.db.delete(u)
+        cls.db.commit()
+        cls.db.close()
+
+    def _login(self, email):
+        client = self.client.__class__(self.client.app)  # fresh client -> independent cookie jar
+        r = client.post("/api/auth/login", json={"email": email, "password": self.password})
+        self.assertEqual(r.status_code, 200, f"Login failed for {email}: {r.text}")
+        return client
+
+    def test_viewer_cannot_start_a_scan(self):
+        client = self._login(self.viewer_email)
+        r = client.post("/api/scan/start", json={
+            "target": "http://example.com", "confirm_authorized": "test", "intelligent_mode": False,
+        })
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("role", r.json().get("detail", "").lower())
+
+    def test_analyst_passes_the_role_check(self):
+        client = self._login(self.analyst_email)
+        r = client.post("/api/scan/start", json={
+            "target": "http://example.com", "confirm_authorized": "test", "intelligent_mode": False,
+        })
+        # May still 403 for an UNRELATED reason (domain verification isn't
+        # set up for example.com in this test) -- the only thing this test
+        # asserts is that the role check itself didn't reject an analyst.
+        self.assertNotIn("role", r.json().get("detail", "").lower())
+
+    def test_viewer_can_still_read_scan_history(self):
+        # The fix must not become "viewers can't use the dashboard at
+        # all" -- read-only access is the whole point of that role.
+        client = self._login(self.viewer_email)
+        r = client.get("/api/scan/history")
+        self.assertEqual(r.status_code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()
