@@ -460,6 +460,62 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Weak_Randomness_Duplicate": {
+        "title": "Use a Cryptographically Secure Random Source for Tokens",
+        "business_impact": "A session or CSRF token that repeats across independent requests can be predicted or reused outright — an attacker who observes or guesses one valid value can hijack any session/request that reuses it, with the same impact as session fixation or token forgery.",
+        "steps": [
+            "Generate session IDs and CSRF tokens from a cryptographically secure random source (e.g. Python's secrets module, Java's SecureRandom, Node's crypto.randomBytes) — never a non-cryptographic PRNG, a counter, or a fixed/cached value.",
+            "Ensure the token generator is actually invoked per-request/per-session rather than cached and reused.",
+            "Use at least 128 bits of entropy for session identifiers and CSRF tokens.",
+        ],
+        "references": [
+            "OWASP Session Management Cheat Sheet",
+            "CWE-330: Use of Insufficiently Random Values",
+        ]
+    },
+
+    "Weak_Randomness_Sequential": {
+        "title": "Replace Sequential Counters with a Cryptographically Secure Random Source",
+        "business_impact": "A sequential/incrementing session or CSRF token lets an attacker enumerate valid values by simply counting up or down from one observed token — trivially hijacking other users' sessions or forging their requests without any guessing involved.",
+        "steps": [
+            "Replace any counter-based or database-auto-increment-derived token with a cryptographically secure random value (secrets module, SecureRandom, crypto.randomBytes).",
+            "Audit session/token generation code for any reliance on sequential IDs, row counters, or timestamps as the token's source.",
+            "Use at least 128 bits of entropy for session identifiers and CSRF tokens.",
+        ],
+        "references": [
+            "OWASP Session Management Cheat Sheet",
+            "CWE-330: Use of Insufficiently Random Values",
+        ]
+    },
+
+    "Weak_Randomness_Timestamp": {
+        "title": "Remove Wall-Clock Time as a Token Seed",
+        "business_impact": "A token derived from the current time can be predicted by an attacker who knows roughly when it was issued — narrowing a brute-force search from effectively infinite to a small, practical window measured in seconds.",
+        "steps": [
+            "Generate session IDs and CSRF tokens from a cryptographically secure random source, not from the current timestamp (seconds or milliseconds).",
+            "If a timestamp needs to be embedded for expiry logic, keep it as a clearly separate field rather than mixing it into the random portion of the token, and still randomize the remainder with a CSPRNG.",
+            "Use at least 128 bits of entropy for session identifiers and CSRF tokens.",
+        ],
+        "references": [
+            "OWASP Session Management Cheat Sheet",
+            "CWE-330: Use of Insufficiently Random Values",
+        ]
+    },
+
+    "Weak_Randomness_Low_Entropy": {
+        "title": "Increase Token Entropy via a Cryptographically Secure Random Source",
+        "business_impact": "A token with low observed randomness is easier to brute-force or predict than its length suggests — the effective search space an attacker faces is much smaller than the token's apparent length implies.",
+        "steps": [
+            "Generate session IDs and CSRF tokens from a cryptographically secure random source (secrets module, SecureRandom, crypto.randomBytes).",
+            "Verify the token generator isn't reseeding predictably, reusing a weak seed, or masking/truncating output in a way that collapses entropy.",
+            "Use at least 128 bits of entropy for session identifiers and CSRF tokens.",
+        ],
+        "references": [
+            "OWASP Session Management Cheat Sheet",
+            "CWE-330: Use of Insufficiently Random Values",
+        ]
+    },
+
     "Reflected_XSS": {
         "title": "Apply WordPress Context-Sensitive Output Escaping",
         "business_impact": "An attacker can craft a link that, when clicked by a victim, executes arbitrary JavaScript in that victim's authenticated session — enabling session-cookie theft, forced actions on the victim's behalf, or credential phishing that appears to come from the legitimate site.",

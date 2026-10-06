@@ -233,6 +233,34 @@ CVSS_DATABASE = {
         "cwe": "CWE-643",
         "description": "Boolean-based blind XPath injection detected"
     },
+    "Weak_Randomness_Duplicate": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-330",
+        "description": "Session/CSRF token reused an identical value across independent, unrelated requests"
+    },
+    "Weak_Randomness_Sequential": {
+        "score": 8.6,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-330",
+        "description": "Session/CSRF token values increment sequentially like a counter rather than a PRNG"
+    },
+    "Weak_Randomness_Timestamp": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-330",
+        "description": "Session/CSRF token appears seeded from wall-clock time, narrowing the brute-force search space"
+    },
+    "Weak_Randomness_Low_Entropy": {
+        "score": 6.5,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-330",
+        "description": "Session/CSRF token shows low observed entropy across sampled values relative to the sample-size ceiling"
+    },
 
     # XSS Attacks
     "Reflected_XSS": {
@@ -658,7 +686,10 @@ HEURISTIC_CONFIDENCE = 60
 _AUTHORITATIVE_SOURCE_NAMES = {
     "SCA_Vulnerability", "Container_OS_Package_Vulnerability", "Container_App_Dependency_Vulnerability",
 }
-_PROBABILISTIC_NAMES = {"Network_Exposed_Service", "SQL_Injection_Time", "Command_Injection_Time"}
+_PROBABILISTIC_NAMES = {
+    "Network_Exposed_Service", "SQL_Injection_Time", "Command_Injection_Time",
+    "Weak_Randomness_Timestamp", "Weak_Randomness_Low_Entropy",
+}
 _HEURISTIC_NAMES = {"Static_Security_Issue", "Hardcoded_Secret"}
 _HEURISTIC_SUFFIXES = ("_Pattern", "_Suggestive", "_Signal")
 _HEURISTIC_PREFIXES = ("Possible_",)

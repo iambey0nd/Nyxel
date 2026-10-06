@@ -409,6 +409,11 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
         description:
           'Tests JSON Web Tokens for weak signing secrets, acceptance of alg=none (unsigned tokens), and kid-header abuse — flaws that let an attacker forge their own tokens.',
       },
+      {
+        name: 'Weak Randomness Tester',
+        description:
+          'Collects many independent samples of session cookies and CSRF tokens and checks them for predictability — exact duplicates, sequential counters, timestamp-seeded values, or low observed entropy relative to the sample size.',
+      },
     ],
   },
   {
