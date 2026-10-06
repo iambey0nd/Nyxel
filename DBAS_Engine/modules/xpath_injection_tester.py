@@ -53,7 +53,15 @@ XPATH_ERROR_PATTERNS = {
         r"invalid xpath expression",
         r"unterminated string",
         r"unclosed string",
-        r"xpath.*?error",
+        # Found via a real OWASP Benchmark run: xalan/JDK's own XPathFactory
+        # error message is "Error parsing XPath input: '...'" -- "error"
+        # comes BEFORE "xpath" in that phrasing, so the original
+        # r"xpath.*?error" pattern (which requires "xpath" first) never
+        # matched it despite the response being an unambiguous XPath parse
+        # error. Confirmed empirically: missed every real xpathi test case
+        # in the benchmark subset until this was added.
+        r"error parsing xpath",
+        r"xpath.*?error|error.*?xpath",
     ],
 }
 

@@ -96,6 +96,41 @@ def _check_duplicates(samples):
     return None
 
 
+def _duplicate_is_surprising(samples):
+    """
+    A duplicate is only real evidence of weak randomness if it's actually
+    unlikely to happen by chance given the token's OWN observed value
+    space. A small output range makes a collision likely by chance alone
+    even from a correct CSPRNG -- confirmed empirically against OWASP
+    Benchmark's own "safe" weakrand test cases, several of which call
+    SecureRandom.nextInt(99) (only 99 possible outputs): collecting 10
+    samples collided purely by the birthday effect, which the original
+    "any duplicate = Critical" rule reported as a false positive.
+
+    Estimates the apparent value space from what was actually observed
+    (numeric range for all-digit samples; alphabet-size^shortest-length for
+    opaque samples -- using the SHORTEST sample's length is deliberately
+    conservative, since it can only UNDER-estimate the true space, never
+    make a real collision look less surprising than it is), then applies
+    the birthday approximation P(>=1 collision) ~= 1 - exp(-n(n-1)/(2m)).
+    Only treated as surprising -- i.e. worth reporting -- if a perfect RNG
+    over that observed space would produce this collision less than 1% of
+    the time.
+    """
+    n = len(samples)
+    if n < 2:
+        return False
+    try:
+        values = [int(s) for s in samples]
+        observed_space = max(1, max(values) - min(values) + 1)
+    except ValueError:
+        alphabet_size = len({ch for s in samples for ch in s}) or 1
+        min_len = min(len(s) for s in samples) if samples else 0
+        observed_space = max(1, alphabet_size ** min_len) if min_len else 1
+    collision_prob = 1 - math.exp(-n * (n - 1) / (2 * observed_space))
+    return collision_prob < 0.01
+
+
 def _check_sequential(samples):
     """True if every sample is a pure non-negative integer and consecutive
     SORTED values differ by a small, consistent gap -- the signature of a
@@ -201,7 +236,7 @@ class WeakRandomnessTesterModule(BaseModule):
         values = [v for v, _ in samples_with_time]
 
         dup = _check_duplicates(values)
-        if dup is not None:
+        if dup is not None and _duplicate_is_surprising(values):
             finding = {
                 "type": "duplicate", "source": label,
                 "sample_count": len(values),

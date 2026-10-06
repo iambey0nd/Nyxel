@@ -41,6 +41,19 @@ Detection method — three tiers, in decreasing order of certainty:
      the traversal reaches a real filesystem check, but unlike tiers 1-2 it
      never actually reads any file content.
 
+     The two "nonexistent" control filenames are freshly randomized on
+     every call (see _random_missing_filename), not fixed strings — found
+     via a real multi-endpoint scan that a FIXED "known nonexistent"
+     filename isn't actually safe: an unrelated write-sink-style LFI
+     target elsewhere in the same scan can write a real file at that exact
+     traversal-resolved path as a side effect of being probed (confirmed:
+     a write-sink test case created real files at the fixed control
+     filenames this tier used in an earlier draft, silently invalidating
+     the "definitely nonexistent" assumption for every other target probed
+     afterward in that same scan). A fresh random name per call can't be
+     pre-existing and can't collide with a file some other probe in the
+     same scan happens to create.
+
      Deliberately NOT implemented: detecting path traversal into a file
      WRITE sink (an app that saves an uploaded/generated file to a
      traversal-controlled path). That would mean making the target
@@ -60,6 +73,8 @@ import sys
 import os
 import re
 import base64
+import random
+import string
 import requests
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -106,21 +121,30 @@ ABSOLUTE_PATH_TARGETS = [
     "C:\\Windows\\win.ini", "C:\\boot.ini",
 ]
 
-# (os_label, exists_relative_path, missing_relative_path_a, missing_relative_path_b)
-# for the existence-oracle boolean check. All three target paths share the
-# same traversal depth/prefix when built via _build_traversal_payloads, AND
-# are deliberately the SAME LENGTH as each other (same discipline as
-# ldap_injection_tester.py's and xpath_injection_tester.py's BOOLEAN_PAIRS,
-# and for the identical reason: confirmed empirically here too -- an
-# unequal-length first draft ("etc/passwd" vs the much longer
-# "etc/dbastest-nonexistent-zzz1") flagged a pure-reflection, non-LFI test
-# endpoint as vulnerable purely because the longer missing-file payload
-# string made the reflected response longer, nothing to do with any real
-# filesystem check).
+# (os_label, exists_relative_path, directory_prefix, missing_filename_length)
+# for the existence-oracle boolean check. The two "missing" filenames are
+# generated fresh per call (see _random_missing_filename) at this same
+# length so every path in a comparison is the SAME LENGTH as the others
+# (same discipline as ldap_injection_tester.py's and
+# xpath_injection_tester.py's BOOLEAN_PAIRS, and for the identical reason:
+# confirmed empirically here too -- an unequal-length first draft
+# ("etc/passwd" vs the much longer "etc/dbastest-nonexistent-zzz1") flagged
+# a pure-reflection, non-LFI test endpoint as vulnerable purely because the
+# longer missing-file payload string made the reflected response longer,
+# nothing to do with any real filesystem check). missing_filename_length is
+# the length of the real filename portion only (e.g. "passwd" is 6, not the
+# full "etc/passwd").
 EXISTENCE_ORACLE_TARGETS = [
-    ("Linux", "etc/passwd", "etc/pxsswd", "etc/pzsswd"),
-    ("Windows", "windows/win.ini", "windows/wiz.ini", "windows/wix.ini"),
+    ("Linux", "etc/passwd", "etc/", 6),
+    ("Windows", "windows/win.ini", "windows/", 7),
 ]
+
+
+def _random_missing_filename(length: int) -> str:
+    """A fresh, never-reused filename for the existence-oracle's 'definitely
+    nonexistent' control probes -- see the module docstring's Tier 4 section
+    for why a fixed name isn't safe to reuse across a scan."""
+    return "".join(random.choices(string.ascii_lowercase, k=length))
 
 CSRF_TOKEN_HINT = re.compile(r"csrf|token|nonce", re.I)
 
@@ -217,7 +241,11 @@ class LFITesterModule(BaseModule):
         findings = []
         parsed = urlparse(base_url)
 
-        for os_label, exists_rel, missing_rel_a, missing_rel_b in EXISTENCE_ORACLE_TARGETS:
+        for os_label, exists_rel, missing_dir_prefix, missing_name_len in EXISTENCE_ORACLE_TARGETS:
+            # Fresh random "definitely nonexistent" filenames every call --
+            # see module docstring Tier 4 for why a fixed name isn't safe.
+            missing_rel_a = missing_dir_prefix + _random_missing_filename(missing_name_len)
+            missing_rel_b = missing_dir_prefix + _random_missing_filename(missing_name_len)
             exists_payloads = _build_traversal_payloads(exists_rel)
             missing_a_payloads = _build_traversal_payloads(missing_rel_a)
             missing_b_payloads = _build_traversal_payloads(missing_rel_b)
@@ -487,7 +515,18 @@ class LFITesterModule(BaseModule):
         for url in urls_to_scan:
             parsed = urlparse(url)
             params = parse_qs(parsed.query)
-            candidate_params = [p for p in params if p.lower() in LFI_PARAM_NAMES]
+            # Test every parameter ACTUALLY PRESENT in the URL, same as
+            # sqli_scanner.py/xss_scanner.py do -- not just ones matching
+            # LFI_PARAM_NAMES. Found via a real OWASP Benchmark run: every
+            # test case's injectable parameter is literally named after the
+            # test case itself (e.g. "BenchmarkTest00452"), which never
+            # matches a curated name list, so this module was never testing
+            # the real parameter at all on that target -- only the separate
+            # blind-guess sweep ran, which guesses unrelated names and can't
+            # exercise a parameter it doesn't know to guess. LFI_PARAM_NAMES
+            # still gates the SEPARATE guess sweep below, for likely-named
+            # parameters that aren't visible in the URL at all.
+            candidate_params = list(params.keys())
 
             for param_name in candidate_params:
                 all_findings.extend(self._test_param(url, param_name, params))
