@@ -68,7 +68,7 @@ export function LiveScanPage() {
 
   return (
     <AppShell
-      title={status?.target || 'Scan'}
+      title={status?.codebase_filename || status?.target || 'Scan'}
       subtitle={scanId}
       actions={
         status?.status === 'running' ? (

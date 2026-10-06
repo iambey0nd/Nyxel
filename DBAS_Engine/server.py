@@ -617,6 +617,15 @@ class ScanState:
         self.active_engine = None
         self.active_task = None
         self.error = None
+        # The original uploaded filename / "owner/repo@branch" for a Code
+        # Review (SAST) scan -- `target` is the server-extracted upload
+        # path (uploads/<uuid>/codebase), meaningless to a human. Was
+        # already threaded through into the completed report's metadata
+        # (see run_scan_task's config dict below), but never stored here,
+        # so the LIVE scan view (GET /api/scan/status, while a scan is
+        # still running) had no way to show it and fell back to the raw
+        # path -- confirmed by the user seeing exactly that on a live scan.
+        self.codebase_filename = None
         self.operator = "Nyxel UI"
         self.scope = "Full Scan"
         self.intelligent_mode = False
@@ -763,6 +772,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
     target_state.logs = ["[*] Initializing scan pipeline..."]
     target_state.findings = []
     target_state.start_time = time.time()
+    target_state.codebase_filename = req.codebase_filename
     config = {
         "username": req.username,
         "password": req.password,
@@ -1472,6 +1482,7 @@ def get_scan_status(scan_id: Optional[str] = None):
         "findings": target_state.findings,
         "modules": target_state.modules,
         "target": target_state.target,
+        "codebase_filename": target_state.codebase_filename,
         "intelligent_mode": target_state.intelligent_mode,
         "error": target_state.error,
 

@@ -1280,5 +1280,55 @@ class TestReportDisplayTarget(unittest.TestCase):
         self.assertIn(dast_target, open(html_path).read())
 
 
+class TestLiveScanDisplayTarget(unittest.TestCase):
+    """
+    Regression target: the same raw-upload-path-instead-of-friendly-name
+    bug as TestReportDisplayTarget above, but on the LIVE scan view
+    (GET /api/scan/status) rather than a completed report. ScanState
+    never stored codebase_filename at all, so a scan still "running" had
+    no way to expose the friendly name -- the frontend's LiveScanPage
+    fell back to the raw uploads/<uuid>/codebase path for the entire
+    duration of the scan, even though the completed report (fixed
+    separately) showed the friendly name once finished.
+    """
+
+    def test_status_endpoint_surfaces_codebase_filename_for_a_running_scan(self):
+        from fastapi.testclient import TestClient
+        import server as server_module
+
+        scan_id = "regression-test-live-scan"
+        state = server_module.ScanState(scan_id)
+        state.status = "running"
+        state.target = "/Users/test/DBAS_Engine/uploads/fake-uuid/codebase"
+        state.codebase_filename = "jaimilshah/some-repo@main"
+        server_module.scans[scan_id] = state
+        try:
+            client = TestClient(server_module.app)
+            r = client.get(f"/api/scan/status?scan_id={scan_id}")
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            self.assertEqual(body["codebase_filename"], "jaimilshah/some-repo@main")
+            self.assertEqual(body["target"], state.target)
+        finally:
+            del server_module.scans[scan_id]
+
+    def test_status_endpoint_omits_codebase_filename_for_a_dast_scan(self):
+        from fastapi.testclient import TestClient
+        import server as server_module
+
+        scan_id = "regression-test-live-scan-dast"
+        state = server_module.ScanState(scan_id)
+        state.status = "running"
+        state.target = "http://example.com"
+        server_module.scans[scan_id] = state
+        try:
+            client = TestClient(server_module.app)
+            r = client.get(f"/api/scan/status?scan_id={scan_id}")
+            self.assertEqual(r.status_code, 200)
+            self.assertIsNone(r.json()["codebase_filename"])
+        finally:
+            del server_module.scans[scan_id]
+
+
 if __name__ == "__main__":
     unittest.main()

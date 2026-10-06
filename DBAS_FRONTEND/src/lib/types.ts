@@ -52,6 +52,7 @@ export interface ScanStatusResponse {
   findings: Finding[]
   modules: ModuleStatus[]
   target: string
+  codebase_filename?: string | null
   intelligent_mode: boolean
   error: string | null
   traffic: Array<{ t: string; m: string; ep: string; s: number; ms: number; sz: string; mod: string }>
