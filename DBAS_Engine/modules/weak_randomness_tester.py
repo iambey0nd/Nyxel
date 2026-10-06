@@ -187,25 +187,65 @@ class WeakRandomnessTesterModule(BaseModule):
     def display_name(self):
         return "Weak Randomness Tester"
 
+    def _fresh_session(self):
+        """A brand-new, independent session -- no state carries over
+        between samples (that independence is what every statistical check
+        in this module relies on). Still applies the operator's own
+        configured session_cookie, if any, exactly like BaseModule.
+        get_http_session() does for every other module -- that's a
+        constant, externally-supplied credential, not state accumulated
+        BY the test itself, so reusing the same static value on every
+        sample doesn't compromise independence. Needed because the
+        vulnerable page/action itself may require authentication: found
+        via real-world validation that an unauthenticated request to
+        DVWA's own Weak Session IDs page gets redirected to login and
+        never reaches the real vulnerable code path at all."""
+        s = requests.Session()
+        s.headers.update({"User-Agent": "Mozilla/5.0 (DBAS Weak Randomness Tester)"})
+        cookie_str = self.config.get("session_cookie", "")
+        if cookie_str:
+            cookies = {}
+            for chunk in cookie_str.split(";"):
+                chunk = chunk.strip()
+                if "=" in chunk:
+                    k, v = chunk.split("=", 1)
+                    cookies[k.strip()] = v.strip()
+            if cookies:
+                requests.utils.add_dict_to_cookiejar(s.cookies, cookies)
+        return s
+
     def _fresh_get(self, url):
-        """A single independent, cookie-less request -- deliberately NOT
-        self.session, so no state carries over between samples."""
-        with requests.Session() as s:
-            s.headers.update({"User-Agent": "Mozilla/5.0 (DBAS Weak Randomness Tester)"})
+        """A single independent request -- see _fresh_session."""
+        with self._fresh_session() as s:
             return s.get(url, timeout=self.req_timeout, verify=False)
+
+    def _fresh_post(self, url):
+        """Same independence guarantee as _fresh_get, but POST with an
+        empty body -- some 'generate a new token' actions (a button click
+        with no named form fields at all) only issue their cookie on POST,
+        never on a plain page load. Found via real-world validation: DVWA's
+        own Weak Session IDs page sets its cookie exclusively via POST, and
+        its form has zero named inputs (just an unnamed submit button), so
+        there's nothing for a field-based form submission to even target --
+        the empty-body POST itself is what triggers it."""
+        with self._fresh_session() as s:
+            return s.post(url, timeout=self.req_timeout, verify=False)
 
     def _collect_cookie_samples(self, url):
         """One (name, [(value, captured_at), ...]) list per cookie name the
-        server sets on a fresh, unauthenticated request."""
+        server sets on a fresh, unauthenticated request -- tries both GET
+        and POST per sample since which method actually issues the cookie
+        varies by target (see _fresh_post)."""
         per_cookie = {}
         for _ in range(self.sample_count):
-            try:
-                resp = self._fresh_get(url)
-            except requests.RequestException:
-                continue
-            captured_at = time.time()
-            for name, value in resp.cookies.items():
-                per_cookie.setdefault(name, []).append((value, captured_at))
+            for fetch in (self._fresh_get, self._fresh_post):
+                try:
+                    resp = fetch(url)
+                except requests.RequestException:
+                    continue
+                captured_at = time.time()
+                for name, value in resp.cookies.items():
+                    per_cookie.setdefault(name, []).append((value, captured_at))
         return per_cookie
 
     def _collect_csrf_samples(self, url):
@@ -216,8 +256,7 @@ class WeakRandomnessTesterModule(BaseModule):
         per_field = {}
         for _ in range(self.sample_count):
             try:
-                with requests.Session() as s:
-                    s.headers.update({"User-Agent": "Mozilla/5.0 (DBAS Weak Randomness Tester)"})
+                with self._fresh_session() as s:
                     forms = discover_forms(s, url, timeout=self.req_timeout)
             except Exception:
                 continue
