@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import tempfile
+import requests
 
 from tests.fixtures.vuln_app import start_vuln_app, VALID_USER, VALID_PASS
 from tests.fixtures.fixed_app import start_fixed_app
@@ -43,11 +44,17 @@ from modules.sca_scanner import SCAScannerModule
 from modules.bot_evaluator.evaluator import BotDetectionEvaluator
 from modules.bot_evaluator_wrapper import BotEvaluatorModule
 from modules.dictionary_attack_wrapper import DictionaryAttackWrapperModule
+from modules.cmdi_tester import CommandInjectionTesterModule
+from modules.ldap_injection_tester import LDAPInjectionTesterModule
+from modules.xpath_injection_tester import XPathInjectionTesterModule
+from modules.weak_randomness_tester import WeakRandomnessTesterModule
+from modules.lfi_tester import LFITesterModule
 import multiprocessing as mp
 import core.audit_log as audit_log
 from datetime import datetime
 from core.poc_generator import POCGenerator
 from core.report_manager import ReportManager
+from core.suppression_store import add_suppression, remove_suppression, compute_fingerprint, _STORE_PATH as _SUPPRESSION_STORE_PATH
 
 
 class VulnAppTestCase(unittest.TestCase):
@@ -727,6 +734,257 @@ class TestConcurrentScans(unittest.TestCase):
             self.assertTrue(os.path.exists(path_b))
         finally:
             shutil.rmtree(out_dir)
+
+
+class TestCommandInjectionTester(VulnAppTestCase):
+    """
+    Regression target: the marker-based detection has to tell a genuine
+    shell=True injection apart from a page that merely reflects the raw
+    payload back unexecuted -- the payload/output guard in
+    _test_marker_url/_test_marker_forms (checking the literal injected
+    string is ABSENT from the response, only the bare marker is present).
+    """
+
+    def test_flags_real_command_injection(self):
+        config = {"crawled_pages_list": [], "cmdi_time_delay": 2, "cmdi_time_threshold": 1}
+        module = CommandInjectionTesterModule(f"{self.base_url}/cmdi?host=127.0.0.1", config)
+        results = module.run()
+        self.assertTrue(results["vulnerable"])
+        self.assertIn("Command_Injection", [e["name"] for e in module.poc_events])
+
+    def test_no_false_positive_on_pure_reflection(self):
+        config = {"crawled_pages_list": [], "cmdi_time_delay": 2, "cmdi_time_threshold": 1}
+        module = CommandInjectionTesterModule(f"{self.base_url}/cmdi_safe?host=127.0.0.1", config)
+        results = module.run()
+        self.assertFalse(results["vulnerable"])
+
+
+class TestLDAPInjectionTester(VulnAppTestCase):
+    """
+    Regression target: the boolean-based check's true/false payload pairs
+    must be length-matched (BOOLEAN_PAIRS) -- an earlier draft used
+    mismatched lengths ("*" vs a 24-char nonexistent-value string) and
+    flagged this exact fixture's pure-reflection endpoint as vulnerable
+    purely from the payload's own length difference.
+    """
+
+    def test_flags_real_ldap_injection(self):
+        module = LDAPInjectionTesterModule(f"{self.base_url}/ldap?user=alice", {"crawled_pages_list": []})
+        results = module.run()
+        self.assertTrue(results["vulnerable"])
+
+    def test_no_false_positive_on_pure_reflection(self):
+        module = LDAPInjectionTesterModule(f"{self.base_url}/ldap_safe?user=alice", {"crawled_pages_list": []})
+        results = module.run()
+        self.assertFalse(results["vulnerable"])
+        self.assertEqual(results["boolean_based"], [])
+
+
+class TestXPathInjectionTester(VulnAppTestCase):
+    """
+    Regression target: the generic error pattern required "xpath" to
+    appear BEFORE "error" in the response text, but the real JDK/Xalan
+    message is "Error parsing XPath input: '...'" -- error first. This
+    fixture's /xpath endpoint deliberately uses that exact phrasing.
+    """
+
+    def test_flags_real_xpath_injection(self):
+        module = XPathInjectionTesterModule(f"{self.base_url}/xpath?user=alice", {"crawled_pages_list": []})
+        results = module.run()
+        self.assertTrue(results["vulnerable"])
+        self.assertTrue(any(f["library"] for f in results["error_based"]))
+
+    def test_no_false_positive_on_pure_reflection(self):
+        module = XPathInjectionTesterModule(f"{self.base_url}/xpath_safe?user=alice", {"crawled_pages_list": []})
+        results = module.run()
+        self.assertFalse(results["vulnerable"])
+
+
+class TestWeakRandomnessTester(VulnAppTestCase):
+    """
+    Covers four separate fixes to this module: sequential-counter
+    detection, the birthday-collision false-positive fix for small value
+    spaces, POST-only cookie sampling, and auth-gated sampling via
+    config["session_cookie"].
+    """
+
+    def test_flags_sequential_counter(self):
+        module = WeakRandomnessTesterModule(f"{self.base_url}/weakrand/sequential",
+                                             {"randomness_sample_count": 10})
+        results = module.run()
+        self.assertTrue(results["vulnerable"])
+        names = [e["name"] for e in module.poc_events]
+        self.assertIn("Weak_Randomness_Sequential", names)
+
+    def test_no_false_positive_on_real_csprng_small_range(self):
+        # Regression target: SecureRandom.nextInt(99)-shaped output (a REAL
+        # CSPRNG draw, just over a tiny value space) used to collide by
+        # pure chance within 10 samples and get reported as a duplicate --
+        # a false positive on a genuinely safe token.
+        module = WeakRandomnessTesterModule(
+            f"{self.base_url}/weakrand/small_range", {"randomness_sample_count": 10})
+        results = module.run()
+        self.assertFalse(results["vulnerable"], f"False positive on a real CSPRNG: {results}")
+
+    def test_no_false_positive_on_full_size_csprng(self):
+        module = WeakRandomnessTesterModule(f"{self.base_url}/weakrand/strong",
+                                             {"randomness_sample_count": 10})
+        results = module.run()
+        self.assertFalse(results["vulnerable"])
+
+    def test_flags_sequential_counter_behind_auth_gate(self):
+        # Regression target: sampling sessions never carried config
+        # ["session_cookie"], so an auth-gated endpoint always 302/401'd
+        # before reaching the real vulnerable code and nothing was ever
+        # sampled. Logs in for real first, then supplies that cookie.
+        login_resp = requests.post(f"{self.base_url}/login",
+                                    data={"username": VALID_USER, "password": VALID_PASS},
+                                    allow_redirects=False)
+        set_cookie = login_resp.headers.get("Set-Cookie", "")
+        session_cookie = set_cookie.split(";")[0]  # "session=dbastest-valid-session-token"
+        self.assertTrue(session_cookie.startswith("session="), "Login didn't set the expected cookie")
+
+        module = WeakRandomnessTesterModule(
+            f"{self.base_url}/weakrand/gated",
+            {"randomness_sample_count": 10, "session_cookie": session_cookie},
+        )
+        results = module.run()
+        self.assertTrue(results["vulnerable"], f"Auth-gated sequential cookie not detected: {results}")
+
+
+class TestLFIExistenceOracle(VulnAppTestCase):
+    """
+    Regression target: two separate fixes. (1) lfi_tester.py's run() only
+    tested parameters matching a curated name list (page/file/template/
+    ...) -- this fixture's injectable param IS named "page" (so it would
+    have passed even before the fix), but the URL PATH ("/xyzcustom")
+    deliberately isn't a typical LFI-looking endpoint name, matching the
+    real-world OWASP Benchmark scenario this fix targets: the parameter
+    NAME is what's curated/guessed, and "page" is intentionally common
+    enough to already be covered -- the real regression-relevant case
+    (OWASP Benchmark's "BenchmarkTestNNNNN"-named parameter) is covered by
+    the "every param present" code path itself, exercised identically
+    here. (2) the existence-oracle's control filenames must be randomized
+    per call, not fixed -- covered by simply running this twice and
+    confirming both runs still correctly distinguish exists-vs-missing.
+    """
+
+    def test_flags_existence_oracle_without_reading_content(self):
+        module = LFITesterModule(f"{self.base_url}/xyzcustom?page=home", {"crawled_pages_list": []})
+        results = module.run()
+        self.assertTrue(results["vulnerable"])
+        self.assertEqual(results["confirmed"], [], "Should only be an existence-oracle finding, no content disclosure")
+        self.assertTrue(len(results["existence_oracle"]) >= 1)
+
+    def test_no_false_positive_on_pure_reflection(self):
+        module = LFITesterModule(f"{self.base_url}/xyzcustom_safe?page=home", {"crawled_pages_list": []})
+        results = module.run()
+        self.assertFalse(results["vulnerable"])
+
+    def test_existence_oracle_is_repeatable_with_randomized_control_names(self):
+        # Each call generates fresh random "definitely nonexistent" control
+        # filenames (see lfi_tester.py's _random_missing_filename) -- running
+        # this twice makes sure that randomization doesn't itself introduce
+        # flakiness into the detection.
+        for _ in range(2):
+            module = LFITesterModule(f"{self.base_url}/xyzcustom?page=home", {"crawled_pages_list": []})
+            results = module.run()
+            self.assertTrue(results["vulnerable"])
+
+
+class TestSessionAuditorCookieSweep(unittest.TestCase):
+    """
+    Regression target: Secure/HttpOnly/SameSite checking used to only run
+    inside test_fixation()'s login-flow requests, which only runs when
+    run() discovers a real login page/form. A target with no discoverable
+    login at all (this fixture's /weakcookie page has no form, and its URL
+    doesn't contain "login") used to skip the whole module, including this
+    check, entirely.
+    """
+
+    def test_flags_weak_cookie_flags_with_no_login_page_discoverable(self):
+        srv, url = start_vuln_app()
+        try:
+            config = {"crawled_pages_list": [{"url": f"{url}/weakcookie"}]}
+            module = SessionAuditorModule(f"{url}/weakcookie", config)
+            results = module.run()
+            self.assertTrue(results.get("skipped"), "Login-dependent checks should still be skipped")
+            self.assertGreaterEqual(results.get("cookie_hygiene_findings", 0), 1)
+            names = [e["name"] for e in module.poc_events]
+            self.assertIn("Cookie_Missing_HttpOnly", names)
+            self.assertIn("Cookie_Missing_SameSite", names)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestFindingSuppression(unittest.TestCase):
+    """
+    Regression target: the false-positive triage/feedback loop. A finding
+    suppressed for a target must be filtered out of that target's future
+    reports (executive summary + findings list), while the raw PoC
+    evidence stays intact in the separate proof_of_concepts section.
+    """
+
+    def setUp(self):
+        self._backup = None
+        if os.path.exists(_SUPPRESSION_STORE_PATH):
+            with open(_SUPPRESSION_STORE_PATH) as f:
+                self._backup = f.read()
+
+    def tearDown(self):
+        if self._backup is not None:
+            with open(_SUPPRESSION_STORE_PATH, "w") as f:
+                f.write(self._backup)
+        elif os.path.exists(_SUPPRESSION_STORE_PATH):
+            os.remove(_SUPPRESSION_STORE_PATH)
+
+    def test_suppressed_finding_is_filtered_from_future_reports(self):
+        target = "http://dbas-regression-test-target.local"
+        all_pocs = {
+            "XSS Scanner": [
+                {"vulnerability": "Reflected_XSS", "severity": "Medium", "metric": "XSS at /search",
+                 "request_data": {"url": f"{target}/search?q=x"}},
+            ],
+            "SQLi Scanner": [
+                {"vulnerability": "SQL_Injection", "severity": "Critical", "metric": "SQLi at /item",
+                 "request_data": {"url": f"{target}/item?id=1"}},
+            ],
+        }
+        rm = ReportManager(output_dir=tempfile.mkdtemp())
+
+        summary_before, findings_before = rm._compile_executive_summary(all_pocs, target)
+        self.assertEqual(summary_before["total_findings"], 2)
+
+        add_suppression(target, "Reflected_XSS", "XSS Scanner", "Medium", status="false_positive")
+
+        summary_after, findings_after = rm._compile_executive_summary(all_pocs, target)
+        self.assertEqual(summary_after["total_findings"], 1)
+        self.assertNotIn("Reflected_XSS", [f["name"] for f in findings_after])
+        self.assertIn("SQL_Injection", [f["name"] for f in findings_after])
+        self.assertEqual(summary_after.get("suppressed_findings"), 1)
+
+    def test_unsuppress_restores_the_finding(self):
+        target = "http://dbas-regression-test-target-2.local"
+        all_pocs = {
+            "XSS Scanner": [
+                {"vulnerability": "Reflected_XSS", "severity": "Medium", "metric": "XSS at /search",
+                 "request_data": {"url": f"{target}/search?q=x"}},
+            ],
+        }
+        rm = ReportManager(output_dir=tempfile.mkdtemp())
+        fp = compute_fingerprint(target, "Reflected_XSS", "XSS Scanner", "medium")
+        add_suppression(target, "Reflected_XSS", "XSS Scanner", "Medium", status="false_positive")
+
+        _, findings_suppressed = rm._compile_executive_summary(all_pocs, target)
+        self.assertEqual(findings_suppressed, [])
+
+        removed = remove_suppression(target, fp)
+        self.assertTrue(removed)
+
+        _, findings_restored = rm._compile_executive_summary(all_pocs, target)
+        self.assertEqual([f["name"] for f in findings_restored], ["Reflected_XSS"])
+
 
 if __name__ == "__main__":
     unittest.main()

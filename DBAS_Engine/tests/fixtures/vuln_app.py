@@ -28,14 +28,92 @@ Endpoints:
   GET  /public/post?id=        -> 200 w/ generic content for ANY id, including huge ones
                                    (regression target: idor_tester.py false-positive case —
                                     control id looks the same as the "hit", must NOT flag)
+  GET  /cmdi?host=             -> real shell=True command injection; /cmdi_safe?host=
+                                   reflects input only, never reaches a shell
+                                   (regression target: cmdi_tester.py marker/time detection)
+  GET  /ldap?user=            -> simulated LDAP filter eval (error + boolean oracle);
+                                   /ldap_safe?user= reflects input only
+                                   (regression target: ldap_injection_tester.py)
+  GET  /xpath?user=           -> simulated XPath eval, error text deliberately phrased
+                                   "Error parsing XPath input" (the exact real-world
+                                   word-order this session's bug fix was for);
+                                   /xpath_safe?user= reflects input only
+                                   (regression target: xpath_injection_tester.py)
+  POST /weakrand/sequential    -> sets a sequential-counter cookie each call
+                                   (regression target: weak_randomness_tester.py
+                                    sequential detection + POST-only sampling fix)
+  POST /weakrand/small_range   -> sets a cookie from secrets.randbelow(99) -- a REAL
+                                   CSPRNG draw but over a tiny value space, same shape
+                                   as OWASP Benchmark's SecureRandom.nextInt(99) case
+                                   (regression target: the birthday-collision false-
+                                    positive fix in _duplicate_is_surprising)
+  GET  /weakrand/strong        -> sets a cookie from secrets.token_hex(16) (real CSPRNG,
+                                   full-size) -- must never be flagged
+  GET  /weakrand/gated         -> like /weakrand/sequential but requires the auth
+                                   cookie from /login first (401 otherwise)
+                                   (regression target: the auth-gated sampling fix --
+                                    weak_randomness_tester must apply config["session_cookie"])
+  GET  /xyzcustom              -> pure existence-oracle LFI (os.path.exists only, zero
+                                   content ever echoed) on a parameter name ("page")
+                                   that's deliberately present in a URL whose PATH isn't
+                                   named like a typical LFI endpoint, exercising
+                                   lfi_tester.py's "test every param present" fix;
+                                   /xyzcustom_safe reflects input only
+                                   (regression target: lfi_tester.py existence-oracle +
+                                    param-name-filter fix)
+  GET  /weakcookie             -> sets a cookie missing HttpOnly/SameSite, on a page
+                                   with no login form and a URL that doesn't look like
+                                   one -- session_auditor.py must still flag it
+                                   (regression target: the cookie-hygiene-sweep fix)
 """
 import threading
 import http.server
 import socketserver
 import secrets
 import hashlib
+import itertools
+import os as _os
+import re as _re
+import subprocess
 import json as _json
 from urllib.parse import urlparse, parse_qs
+
+_CMDI_COUNTER_LOCK = threading.Lock()
+_WEAKRAND_SEQ_COUNTER = itertools.count(1000)
+_LDAP_USERS = {"alice", "bob", "admin"}
+_XML_USERS = {"alice", "bob", "admin"}
+_LFI_SANDBOX_DIR = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "_lfi_oracle_sandbox")
+_os.makedirs(_LFI_SANDBOX_DIR, exist_ok=True)
+
+
+def _ldap_filter_eval(raw_value):
+    """Crude simulation of an app building `(uid=<value>)` and asking an LDAP
+    server to evaluate it."""
+    filt = f"(uid={raw_value})"
+    if filt.count("(") != filt.count(")"):
+        return "ERROR", None
+    if "*" in raw_value:
+        return "MATCH", list(_LDAP_USERS)
+    if raw_value in _LDAP_USERS:
+        return "MATCH", [raw_value]
+    return "NOMATCH", []
+
+
+def _xpath_eval(raw_value):
+    """Crude simulation of an app building `//user[name='<value>']`."""
+    expr = f"//user[name='{raw_value}']"
+    if expr.count("'") % 2 != 0:
+        return "ERROR", None
+    if _re.search(r"or\s+'1'\s*=\s*'1", raw_value) or _re.search(r"or\s+''\s*=\s*'", raw_value):
+        return "MATCH", list(_XML_USERS)
+    if _re.search(r"or\s+'1'\s*=\s*'2", raw_value) or _re.search(r"or\s+'x'\s*=\s*'y", raw_value):
+        return "NOMATCH", []
+    if _re.search(r"and\s+'1'\s*=\s*'2", raw_value):
+        return "NOMATCH", []
+    if _re.search(r"and\s+'1'\s*=\s*'1", raw_value):
+        base = raw_value.split("'")[0]
+        return ("MATCH", [base]) if base in _XML_USERS else ("NOMATCH", [])
+    return ("MATCH", [raw_value]) if raw_value in _XML_USERS else ("NOMATCH", [])
 
 # Session store for the fixation / token-replay fixture endpoints below.
 # Deliberately vulnerable: login never rotates an existing session token
@@ -199,6 +277,93 @@ class VulnHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, f"<html><body>Blog post #{post_id}: Lorem ipsum dolor sit amet, generic public content.</body></html>")
             return
 
+        if path == "/cmdi":
+            host = qs.get("host", ["127.0.0.1"])[0]
+            try:
+                out = subprocess.run(f"echo pinging {host}", shell=True, capture_output=True,
+                                      timeout=10, text=True)
+                self._send(200, f"<html><body>Result: {out.stdout}</body></html>")
+            except subprocess.TimeoutExpired:
+                self._send(200, "<html><body>timeout</body></html>")
+            return
+
+        if path == "/cmdi_safe":
+            host = qs.get("host", ["127.0.0.1"])[0]
+            self._send(200, f"<html><body>You searched for: {host}</body></html>")
+            return
+
+        if path == "/ldap":
+            user = qs.get("user", ["alice"])[0]
+            status, matches = _ldap_filter_eval(user)
+            if status == "ERROR":
+                self._send(500, "<html><body>[LDAP: error code 1] Bad search filter "
+                                 "javax.naming.directory.InvalidSearchFilterException</body></html>")
+            elif status == "MATCH":
+                self._send(200, f"<html><body>Found {len(matches)} matching directory "
+                                 f"entr{'y' if len(matches) == 1 else 'ies'}.</body></html>")
+            else:
+                self._send(200, "<html><body>No matching directory entry.</body></html>")
+            return
+
+        if path == "/ldap_safe":
+            user = qs.get("user", ["alice"])[0]
+            self._send(200, f"<html><body>You searched the directory for: {user}</body></html>")
+            return
+
+        if path == "/xpath":
+            user = qs.get("user", ["alice"])[0]
+            status, matches = _xpath_eval(user)
+            if status == "ERROR":
+                self._send(500, "<html><body>Error parsing XPath input: '" + user + "'</body></html>")
+            elif status == "MATCH":
+                self._send(200, f"<html><body>Welcome back, found {len(matches)} user "
+                                 f"record{'s' if len(matches) != 1 else ''}.</body></html>")
+            else:
+                self._send(200, "<html><body>No such user record.</body></html>")
+            return
+
+        if path == "/xpath_safe":
+            user = qs.get("user", ["alice"])[0]
+            self._send(200, f"<html><body>You searched for user: {user}</body></html>")
+            return
+
+        if path == "/weakrand/strong":
+            token = secrets.token_hex(16)
+            self._send(200, "<html><body>strong session issued</body></html>",
+                       headers={"Set-Cookie": f"strongsession={token}; Path=/"})
+            return
+
+        if path == "/weakrand/gated":
+            cookie = self.headers.get("Cookie", "")
+            if VALID_SESSION not in cookie:
+                self._send(401, "<html><body>Unauthorized.</body></html>")
+                return
+            with _CMDI_COUNTER_LOCK:
+                sid = str(next(_WEAKRAND_SEQ_COUNTER))
+            self._send(200, "<html><body>gated session issued</body></html>",
+                       headers={"Set-Cookie": f"gatedsession={sid}; Path=/"})
+            return
+
+        if path == "/xyzcustom":
+            page = qs.get("page", ["home"])[0]
+            candidate = _os.path.join(_LFI_SANDBOX_DIR, page)
+            if _os.path.exists(candidate):
+                self._send(200, "<html><body>Document is available.</body></html>")
+            else:
+                self._send(200, "<html><body>Sorry, that document could not be located "
+                                 "in our records.</body></html>")
+            return
+
+        if path == "/xyzcustom_safe":
+            page = qs.get("page", ["home"])[0]
+            self._send(200, f"<html><body>You requested: {page}</body></html>")
+            return
+
+        if path == "/weakcookie":
+            self._send(200, "<html><body>Dashboard (no local login page)</body></html>",
+                       headers={"Set-Cookie": "session_id=abc123; Path=/"})
+            return
+
         self._send(404, "<html><body>Not Found</body></html>")
 
     def do_POST(self):
@@ -278,6 +443,23 @@ class VulnHandler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path == "/session/logout":
             self._send(200, "<html><body>Logged out.</body></html>")
+            return
+
+        if parsed.path == "/weakrand/sequential":
+            with _CMDI_COUNTER_LOCK:
+                sid = str(next(_WEAKRAND_SEQ_COUNTER))
+            self._send(200, "<html><body>weak session issued</body></html>",
+                       headers={"Set-Cookie": f"weaksession={sid}; Path=/"})
+            return
+
+        if parsed.path == "/weakrand/small_range":
+            # A REAL CSPRNG draw (secrets.randbelow is cryptographically
+            # secure), but over a tiny value space -- same shape as OWASP
+            # Benchmark's SecureRandom.nextInt(99) "safe" test case, which
+            # collides by pure chance within a handful of samples.
+            val = str(secrets.randbelow(99))
+            self._send(200, "<html><body>small-range session issued</body></html>",
+                       headers={"Set-Cookie": f"smallrangesession={val}; Path=/"})
             return
 
         self._send(404, "<html><body>Not Found</body></html>")
