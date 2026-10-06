@@ -134,7 +134,7 @@ export function DashboardPage() {
                     className="flex w-full items-center gap-4 px-5 py-3.5 text-left transition-colors hover:bg-surface-alt"
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-text">{s.target}</p>
+                      <p className="truncate text-sm font-medium text-text">{s.codebase_filename || s.target}</p>
                       <p className="text-xs text-text-muted">
                         {formatTimestamp(s.timestamp)} · {formatDuration(s.scan_duration_seconds)}
                       </p>

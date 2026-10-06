@@ -37,7 +37,9 @@ export function FindingsPage() {
         rows.push({
           scanId: entry.scan_id,
           index,
-          target: entry.target,
+          // Same "prefer the friendly repo/zip name over the raw server-
+          // side extraction path" rule as ReportPage.tsx/RepositoriesPage.tsx.
+          target: entry.codebase_filename || entry.target,
           timestamp: entry.timestamp,
           name: f.name,
           module: f.module,

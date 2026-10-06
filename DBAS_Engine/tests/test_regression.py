@@ -1211,5 +1211,74 @@ class TestHealthEndpoint(unittest.TestCase):
         self.assertIsInstance(body["active_scans"], int)
 
 
+class TestReportDisplayTarget(unittest.TestCase):
+    """
+    Regression target: a Code Review (SAST) scan's real `target` is a
+    server-side upload-extraction path (uploads/<uuid>/codebase) --
+    meaningless to a human reading the report. Every "Target"/"Target
+    Organization"/"Target Environment"/"Target Application" label across
+    all 3 report formats (HTML, main PDF, PoC PDF, remediation PDF) must
+    show the friendly repo/zip name (metadata["codebase_filename"]) when
+    one was recorded, while the JSON report's structured "target" field
+    and the suppression-fingerprint computation must keep using the real
+    path unchanged -- a rescan of the same import has to still match a
+    prior suppression by its real extraction path, not a display label.
+    """
+
+    RAW_TARGET = "/Users/test/DBAS_Engine/uploads/fake-uuid/codebase"
+    FRIENDLY_NAME = "jaimilshah/some-repo@main"
+
+    def _all_pocs(self):
+        return {
+            "Codebase Scanner": [
+                {"vulnerability": "Hardcoded_Secret", "severity": "Critical",
+                 "metric": "Found API key in config.py", "request_data": {}},
+            ],
+        }
+
+    def test_html_report_shows_friendly_name_not_raw_path(self):
+        rm = ReportManager(output_dir=tempfile.mkdtemp())
+        metadata = {"codebase_filename": self.FRIENDLY_NAME}
+        html_path = rm.generate_html_report(self.RAW_TARGET, {}, self._all_pocs(), metadata=dict(metadata))
+        content = open(html_path).read()
+        self.assertIn(self.FRIENDLY_NAME, content)
+        self.assertNotIn(self.RAW_TARGET, content)
+
+    def test_pdfs_show_friendly_name_not_raw_path(self):
+        from pypdf import PdfReader
+        rm = ReportManager(output_dir=tempfile.mkdtemp())
+        metadata = {"codebase_filename": self.FRIENDLY_NAME}
+        paths = {
+            "generate_pdf_report": rm.generate_pdf_report(self.RAW_TARGET, {}, self._all_pocs(), metadata=dict(metadata)),
+            "generate_poc_pdf_report": rm.generate_poc_pdf_report(self.RAW_TARGET, self._all_pocs(), metadata=dict(metadata)),
+            "generate_remediation_pdf_report": rm.generate_remediation_pdf_report(self.RAW_TARGET, self._all_pocs(), metadata=dict(metadata)),
+        }
+        for name, path in paths.items():
+            text = "".join(page.extract_text() for page in PdfReader(path).pages)
+            self.assertIn(self.FRIENDLY_NAME, text, f"{name} didn't show the friendly name")
+            self.assertNotIn(self.RAW_TARGET, text, f"{name} leaked the raw upload path")
+
+    def test_json_report_and_suppression_fingerprint_still_use_the_real_path(self):
+        rm = ReportManager(output_dir=tempfile.mkdtemp())
+        metadata = {"codebase_filename": self.FRIENDLY_NAME}
+        json_path = rm.generate_json_report(self.RAW_TARGET, {}, self._all_pocs(), metadata=dict(metadata))
+        report = json.load(open(json_path))
+        self.assertEqual(report["target"], self.RAW_TARGET)
+        expected_fp = compute_fingerprint(self.RAW_TARGET, "Hardcoded_Secret", "Codebase Scanner", "critical")
+        self.assertEqual(report["findings"][0]["fingerprint"], expected_fp)
+
+    def test_dast_scan_with_no_codebase_filename_is_unaffected(self):
+        rm = ReportManager(output_dir=tempfile.mkdtemp())
+        dast_target = "http://example.com/search?q=test"
+        all_pocs = {
+            "XSS Scanner": [
+                {"vulnerability": "Reflected_XSS", "severity": "Medium", "metric": "XSS at /search",
+                 "request_data": {"url": "http://example.com/search?q=x"}},
+            ],
+        }
+        html_path = rm.generate_html_report(dast_target, {}, all_pocs, metadata={})
+        self.assertIn(dast_target, open(html_path).read())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,10 +46,14 @@ export function ReportPage() {
 
   const s = entry.summary
   const sortedFindings = [...entry.findings].sort((a, b) => severityRank(b.severity) - severityRank(a.severity))
+  // A Code Review (SAST) scan's real `target` is a server-side extraction
+  // path (uploads/<uuid>/codebase) -- meaningless to a human. Prefer the
+  // friendly repo/zip name RepositoriesPage.tsx already uses the same way.
+  const displayTarget = entry.codebase_filename || entry.target
 
   return (
     <AppShell
-      title={entry.target}
+      title={displayTarget}
       subtitle={`${formatTimestamp(entry.timestamp)} · ${formatDuration(entry.scan_duration_seconds)}`}
       actions={
         <div className="flex gap-2">

@@ -859,7 +859,14 @@ class ReportManager:
     def generate_html_report(self, target, all_results, poc_results, metadata=None):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         metadata = metadata or {}
-        metadata["target"] = target
+        # A Code Review (SAST) scan's real target is a server-side upload-
+        # extraction path (uploads/<uuid>/codebase) -- meaningless to a
+        # human reading the report. Show the friendly repo/zip name instead
+        # when one was recorded; the underlying `target` variable itself is
+        # left untouched everywhere else (exec-summary/suppression
+        # fingerprinting still needs the real path).
+        display_target = metadata.get("codebase_filename") or target
+        metadata["target"] = display_target
         metadata["timestamp"] = timestamp
         if "scan_metadata" not in metadata:
             # Orchestrator passes flat keys — promote operational keys into scan_metadata.
@@ -921,7 +928,7 @@ class ReportManager:
                 "<!DOCTYPE html><html><head><meta charset='UTF-8'>"
                 "<title>Nyxel Security Assessment Report</title></head><body>"
                 "<h1>Nyxel Security Assessment Report</h1>"
-                f"<p><strong>Target:</strong> {html.escape(str(target))}</p>"
+                f"<p><strong>Target:</strong> {html.escape(str(display_target))}</p>"
                 "<p><em>jinja2 is not installed — showing raw report data.</em></p>"
                 f"<pre>{html.escape(json.dumps({'summary': exec_summary, 'results': all_results}, indent=2))}</pre>"
                 "</body></html>"
@@ -937,6 +944,11 @@ class ReportManager:
     def generate_pdf_report(self, target, all_results, poc_results, metadata=None):
         metadata = metadata or {}
         timestamp = metadata.get("timestamp") or (datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6])
+        # See generate_html_report's identical comment: show the friendly
+        # repo/zip name instead of a meaningless server-side upload path
+        # for Code Review scans. `target` itself stays the real path for
+        # _compile_executive_summary's suppression fingerprinting below.
+        display_target = metadata.get("codebase_filename") or target
         metadata["target"] = target
         metadata["timestamp"] = timestamp
         exec_summary, findings = self._compile_executive_summary(poc_results, target)
@@ -1057,7 +1069,7 @@ class ReportManager:
         # docstring for why unescaped values here can silently drop content
         # or crash PDF generation.
         meta_data = [
-            [Paragraph("Target Organization:", style_meta_label), Paragraph(_pdf_safe(target), style_meta_val)],
+            [Paragraph("Target Organization:", style_meta_label), Paragraph(_pdf_safe(display_target), style_meta_val)],
             [Paragraph("Assessment Scope:", style_meta_label), Paragraph(_pdf_safe(metadata.get("scope", "Full Scan")), style_meta_val)],
             [Paragraph("Reported By:", style_meta_label), Paragraph(_pdf_safe(metadata.get("operator", "Nyxel Automated")), style_meta_val)],
             [Paragraph("Date of Report:", style_meta_label), Paragraph(datetime.now().strftime("%B %d, %Y"), style_meta_val)],
@@ -1088,7 +1100,7 @@ class ReportManager:
         # --- EXECUTIVE SUMMARY ---
         story.append(Paragraph("1. Executive Summary", style_h1))
         story.append(Paragraph(
-            f"This security assessment presents the findings identified across the target architecture: <b>{_pdf_safe(target)}</b>. "
+            f"This security assessment presents the findings identified across the target architecture: <b>{_pdf_safe(display_target)}</b>. "
             f"The assessment was executed by the Nyxel Engine in a secure, non-destructive audit sequence.",
             style_body
         ))
@@ -1210,7 +1222,7 @@ class ReportManager:
         story.append(PageBreak())
         story.append(Paragraph("3. Scope of Assessment", style_h1))
         story.append(Paragraph(
-            f"The assessment was scoped under standard verification criteria. The targets audited include: <b>{_pdf_safe(target)}</b>. "
+            f"The assessment was scoped under standard verification criteria. The targets audited include: <b>{_pdf_safe(display_target)}</b>. "
             f"The active scanning profile mapped both codebase artifacts and live runtime endpoints.",
             style_body
         ))
@@ -1244,7 +1256,7 @@ class ReportManager:
                     [Paragraph("<b>CWE Classification:</b>", style_meta_label),
                      Paragraph(_pdf_safe(cwe), style_meta_val)],
                     [Paragraph("<b>Audited Target Endpoint:</b>", style_meta_label),
-                     Paragraph(_pdf_safe(f.get("representative_url") or target), style_meta_val)],
+                     Paragraph(_pdf_safe(f.get("representative_url") or display_target), style_meta_val)],
                     [Paragraph("<b>Detection Module:</b>", style_meta_label),
                      Paragraph(_pdf_safe(f["module"]), style_meta_val)],
                     [Paragraph("<b>Affected Occurrences:</b>", style_meta_label),
@@ -1449,6 +1461,11 @@ class ReportManager:
         """
         metadata = metadata or {}
         timestamp = metadata.get("timestamp") or (datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6])
+        # See generate_html_report's identical comment: show the friendly
+        # repo/zip name instead of a meaningless server-side upload path
+        # for Code Review scans. `target` itself stays the real path for
+        # _compile_executive_summary's suppression fingerprinting below.
+        display_target = metadata.get("codebase_filename") or target
         metadata["target"] = target
         metadata["timestamp"] = timestamp
         exec_summary, findings = self._compile_executive_summary(all_pocs, target)
@@ -1522,7 +1539,7 @@ class ReportManager:
         # BUG FIX: same reportlab markup-injection issue as generate_pdf_report
         # — see _pdf_safe() — target/scope/operator are user/scan data.
         meta_data = [
-            [Paragraph("Target Environment:", style_meta_label), Paragraph(_pdf_safe(target), style_meta_val)],
+            [Paragraph("Target Environment:", style_meta_label), Paragraph(_pdf_safe(display_target), style_meta_val)],
             [Paragraph("Scope of Testing:", style_meta_label), Paragraph(_pdf_safe(metadata.get("scope", "Full Scan")), style_meta_val)],
             [Paragraph("Lead Operator:", style_meta_label), Paragraph(_pdf_safe(metadata.get("operator", "Nyxel Automated")), style_meta_val)],
             [Paragraph("Generation Date:", style_meta_label), Paragraph(datetime.now().strftime("%B %d, %Y"), style_meta_val)],
@@ -1545,7 +1562,7 @@ class ReportManager:
         # ─── 2. EXECUTIVE SUMMARY ───
         story.append(Paragraph("2. Executive Summary", style_h1))
         summary_text = (
-            f"During the security verification audit on target <b>{target}</b>, Nyxel successfully reproduced "
+            f"During the security verification audit on target <b>{display_target}</b>, Nyxel successfully reproduced "
             f"and validated <b>{exec_summary['total_findings']}</b> vulnerability endpoints. This report contains "
             f"isolated step-by-step reproduction instructions and response evidence for each finding. "
             f"The overall security validation posture has been scored as <b>{exec_summary['risk_rating']}</b>."
@@ -1606,7 +1623,7 @@ class ReportManager:
                 [Paragraph("<b>Vulnerability Name:</b>", style_meta_label), Paragraph(_pdf_safe(vuln_name.replace('_', ' ')), style_meta_val)],
                 [Paragraph("<b>Severity / CVSS Score:</b>", style_meta_label), Paragraph(f"{_pdf_safe(severity)} (CVSS {score})", style_meta_val)],
                 [Paragraph("<b>CWE Classification:</b>", style_meta_label), Paragraph(_pdf_safe(cwe or "N/A"), style_meta_val)],
-                [Paragraph("<b>Affected Target:</b>", style_meta_label), Paragraph(_pdf_safe(f.get("representative_url") or target), style_meta_val)],
+                [Paragraph("<b>Affected Target:</b>", style_meta_label), Paragraph(_pdf_safe(f.get("representative_url") or display_target), style_meta_val)],
                 [Paragraph("<b>Status:</b>", style_meta_label), Paragraph("Successfully Reproduced", style_meta_val)],
             ]
             t_info = Table(info_data, colWidths=[2.0*inch, 4.5*inch])
@@ -1636,7 +1653,7 @@ class ReportManager:
             # misleading in a report meant to document what was actually
             # tested. Describe the real target instead.
             scope_text = (
-                f"Verification testing was conducted against <b>{_pdf_safe(target)}</b> using dynamic "
+                f"Verification testing was conducted against <b>{_pdf_safe(display_target)}</b> using dynamic "
                 f"request payloads issued by the Nyxel scanning engine. Scope was limited to the "
                 f"authorized target and modules selected for this assessment; testing did not extend "
                 f"beyond the finding's specific reproduction path."
@@ -1819,6 +1836,11 @@ class ReportManager:
         """
         metadata = metadata or {}
         timestamp = metadata.get("timestamp") or (datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6])
+        # See generate_html_report's identical comment: show the friendly
+        # repo/zip name instead of a meaningless server-side upload path
+        # for Code Review scans. `target` itself stays the real path for
+        # _compile_executive_summary's suppression fingerprinting below.
+        display_target = metadata.get("codebase_filename") or target
         metadata["target"] = target
         metadata["timestamp"] = timestamp
         exec_summary, findings = self._compile_executive_summary(all_pocs, target)
@@ -1883,7 +1905,7 @@ class ReportManager:
 
         # Header / Title
         story.append(Paragraph("NYXEL REMEDIATION ROADMAP & ACTION PLAN", style_title))
-        story.append(Paragraph(f"<b>Target Application:</b> {_pdf_safe(target)} &nbsp;|&nbsp; <b>Scan Date:</b> {timestamp}", style_body))
+        story.append(Paragraph(f"<b>Target Application:</b> {_pdf_safe(display_target)} &nbsp;|&nbsp; <b>Scan Date:</b> {timestamp}", style_body))
         story.append(Spacer(1, 10))
 
         # Executive Roadmap Overview Table
@@ -1915,7 +1937,7 @@ class ReportManager:
             matrix_data.append([
                 Paragraph(prio, style_tbl_cell),
                 Paragraph(_pdf_safe(f.get('name', 'Vulnerability')), style_tbl_cell),
-                Paragraph(_pdf_safe(f.get('representative_url') or target), style_tbl_code),
+                Paragraph(_pdf_safe(f.get('representative_url') or display_target), style_tbl_code),
                 Paragraph(_pdf_safe(cwe), style_tbl_cell),
                 Paragraph(effort, style_tbl_cell)
             ])
@@ -1924,7 +1946,7 @@ class ReportManager:
             matrix_data.append([
                 Paragraph("—", style_tbl_cell),
                 Paragraph("No actionable vulnerabilities identified.", style_tbl_cell),
-                Paragraph(_pdf_safe(target), style_tbl_code),
+                Paragraph(_pdf_safe(display_target), style_tbl_code),
                 Paragraph("N/A", style_tbl_cell),
                 Paragraph("0 Hours", style_tbl_cell)
             ])
@@ -1963,7 +1985,7 @@ class ReportManager:
                 # -- this section printed "Endpoint: Evasion Rating: Perfect"
                 # and "Endpoint: Static Access-Control-Allow-Origin value
                 # does not match..." instead of an actual endpoint.
-                f_elements.append(Paragraph(f"<b>Endpoint:</b> <font face='Courier'>{_pdf_safe(f.get('representative_url') or target)}</font>", style_body))
+                f_elements.append(Paragraph(f"<b>Endpoint:</b> <font face='Courier'>{_pdf_safe(f.get('representative_url') or display_target)}</font>", style_body))
 
                 rem = f.get('remediation', {})
                 if isinstance(rem, dict):
