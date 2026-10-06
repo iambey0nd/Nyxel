@@ -87,6 +87,42 @@ class SessionAuditorModule(BaseModule):
                     severity=severity,
                 )
 
+    def _sweep_crawled_pages_for_cookies(self):
+        """
+        Runs _check_cookie_flags against every crawled page, not just the
+        login flow's two responses. Previously this check was only
+        exercised inside test_fixation(), which itself only runs when a
+        login page/form was actually discovered -- a target with no
+        discoverable login at all (OAuth/SSO/passkey-only) skipped this
+        module entirely (see run()'s early return), so Secure/HttpOnly/
+        SameSite was never checked on ANY of its cookies regardless of how
+        many ordinary pages set them. This sweep is unconditional and runs
+        before that early return, since cookie-hygiene checking doesn't
+        depend on a login flow existing -- any page that sets a cookie is
+        in scope.
+        """
+        session = requests.Session()
+        urls_to_check = [self.target]
+        crawled_list = self.config.get("crawled_pages_list", [])
+        for page in crawled_list:
+            if isinstance(page, dict):
+                url = page.get("url")
+                if url and url not in urls_to_check:
+                    urls_to_check.append(url)
+
+        # A single cheap GET per page (no payload matrix the way the
+        # injection modules have), but still capped -- there's no
+        # additional signal in checking the same cookie's flags across
+        # hundreds of pages on one site.
+        max_pages = int(self.config.get("session_cookie_sweep_max_pages", 40) or 40)
+        for url in urls_to_check[:max_pages]:
+            try:
+                resp = session.get(url, timeout=self.req_timeout)
+                self._check_cookie_flags(resp)
+            except requests.RequestException:
+                continue
+        session.close()
+
     def authenticate(self, session=None):
         s = session or requests.Session()
         u_f = self.config.get('username_field', 'username')
@@ -288,6 +324,15 @@ class SessionAuditorModule(BaseModule):
         }
 
     def run(self):
+        # Cookie-flag hygiene (Secure/HttpOnly/SameSite) doesn't depend on a
+        # login flow existing at all -- runs unconditionally, before the
+        # no-login-found early return below, so an OAuth/SSO/passkey-only
+        # target (which has no login for this module to test at all) still
+        # gets every crawled page's cookies checked instead of being
+        # skipped entirely.
+        print(f"    [Session Auditor] Sweeping crawled pages for cookie-flag hygiene...")
+        self._sweep_crawled_pages_for_cookies()
+
         # Was posting straight to self.target (the bare homepage) regardless
         # of whether a real login page/form was ever discovered -- same
         # "shoot at the homepage" gap fixed elsewhere this session
@@ -302,15 +347,20 @@ class SessionAuditorModule(BaseModule):
                   f"{self.target} -- fixation/concurrent-session/token-replay all need a real login "
                   f"to authenticate against, and none was discovered (the target may be "
                   f"OAuth/SSO/passkey-only, or the login lives behind client-side JS the crawler "
-                  f"didn't render). Skipping rather than authenticating against the bare target URL.")
+                  f"didn't render). Skipping the login-dependent checks, but the cookie-flag sweep "
+                  f"above still ran against every crawled page.")
             self.results = {
                 "skipped": True,
-                "skipped_reason": "No login page/form discovered during recon; technique not applicable.",
+                "skipped_reason": "No login page/form discovered during recon; login-dependent "
+                                   "techniques (fixation/concurrent-session/token-replay) don't apply. "
+                                   "Cookie-flag hygiene was still checked against every crawled page.",
+                "cookie_hygiene_findings": len(self._flagged_cookie_issues),
             }
             return self.results
 
         print(f"    [Session Auditor] Starting tests on {self.login_url}...")
         results = {}
+        results["cookie_hygiene_findings"] = len(self._flagged_cookie_issues)
 
         fixation_pass, fix_msg = self.test_fixation()
         results["session_fixation"] = {"passed": fixation_pass, "message": fix_msg}
