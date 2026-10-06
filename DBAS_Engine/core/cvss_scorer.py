@@ -450,6 +450,14 @@ CVSS_DATABASE = {
         "description": "Application source code disclosed via php://filter wrapper LFI — commonly "
                        "reveals further hardcoded secrets/credentials"
     },
+    "LFI_Existence_Oracle": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-22",
+        "description": "Boolean-based blind path traversal — response differs based on whether the "
+                       "traversal-controlled target path exists, though no file content was disclosed"
+    },
 
     # JWT
     "JWT_Weak_Secret": {

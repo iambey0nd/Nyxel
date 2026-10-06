@@ -845,6 +845,19 @@ REMEDIATION_DB = {
             "CWE-540: Inclusion of Sensitive Information in Source Code",
         ]
     },
+    "LFI_Existence_Oracle": {
+        "title": "Eliminate User-Controlled File Paths",
+        "business_impact": "An attacker can determine which files exist on the server's filesystem purely from response differences, without ever reading their content — useful on its own for mapping internal server structure, and often a stepping stone toward a full content-disclosure or inclusion exploit once a target path is confirmed to exist.",
+        "steps": [
+            "Never build a filesystem path directly from user input. Use an allowlist that maps a short opaque key (e.g. 'page=about') to a fixed, pre-approved file path server-side.",
+            "If a filename must be accepted, strip path separators and '..' sequences, then resolve the final path and verify it is still inside the intended base directory before opening it.",
+            "Return an identical response (status code and body) regardless of whether the resolved path exists, so file-existence can't be inferred from the outside.",
+        ],
+        "references": [
+            "OWASP Path Traversal",
+            "CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')",
+        ]
+    },
 
     "JWT_Weak_Secret": {
         "title": "Rotate JWT Signing Secret and Enforce Strong Key Generation",
