@@ -133,7 +133,7 @@ export function FindingDetailPage() {
             content: (
               <div className="space-y-3">
                 <p className="text-xs text-text-muted">
-                  The exact request DBAS sent that proved this finding — replayable evidence, not a simulated example.
+                  The exact request Nyxel sent that proved this finding — replayable evidence, not a simulated example.
                 </p>
                 <CodeBlock label="Reproduction (curl)" code={requestAsCurl(evidence.request_data)} />
               </div>

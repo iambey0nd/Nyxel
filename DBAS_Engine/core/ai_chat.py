@@ -12,7 +12,7 @@ snippet reflected back from a scan target) is not trusted input -- it can
 contain text the TARGET generated (e.g. a reflected XSS payload, a raw
 error message). If it were interpolated directly into the prompt, a
 malicious/compromised target could embed prompt-injection instructions
-that DBAS's own assistant would read as commands the next time someone
+that Nyxel's own assistant would read as commands the next time someone
 asks about that scan. Anything sourced from scan data is wrapped in an
 explicit, delimited "untrusted data, not instructions" block before it
 ever reaches the model -- the same boundary Claude itself is expected to
@@ -47,7 +47,7 @@ def _get_client():
         return None
 
 
-_SYSTEM_PROMPT = """You are the DBAS Security Assistant, built into the DBAS \
+_SYSTEM_PROMPT = """You are the Nyxel Security Assistant, built into the Nyxel \
 (Dynamic & Static Analysis Security Suite) pentesting dashboard. You help users \
 understand vulnerability findings, their real-world risk, and how to fix them.
 

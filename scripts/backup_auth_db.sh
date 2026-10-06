@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backs up DBAS's own application database (user accounts, roles, invites,
+# Backs up Nyxel's own application database (user accounts, roles, invites,
 # domain-verification records, notification integrations) -- NOT scan
 # reports, which stay file-based on purpose (see DBAS_Engine/core/auth/db.py's
 # own docstring) and are backed up by whatever already backs up the
@@ -32,7 +32,7 @@ OUTPUT_FILE="${OUTPUT_DIR}/dbas_auth_db_${TIMESTAMP}.sql.gz"
 mkdir -p "$OUTPUT_DIR"
 chmod 700 "$OUTPUT_DIR"  # the dump contains hashed passwords + encrypted secrets -- owner-only
 
-echo "[*] Backing up DBAS auth database to ${OUTPUT_FILE}..."
+echo "[*] Backing up Nyxel auth database to ${OUTPUT_FILE}..."
 
 if pg_dump "$DATABASE_URL" 2>/tmp/dbas_backup_err.$$ | gzip > "$OUTPUT_FILE"; then
     rm -f /tmp/dbas_backup_err.$$

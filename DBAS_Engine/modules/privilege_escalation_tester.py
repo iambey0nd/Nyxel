@@ -1,5 +1,5 @@
 """
-Privilege Escalation Tester Module for DBAS.
+Privilege Escalation Tester Module for Nyxel.
 
 Tests for VERTICAL privilege escalation / Broken Function-Level
 Authorization (BFLA) -- can a session reach admin/management
@@ -20,7 +20,7 @@ ssrf_tester.py:
   2. SUGGESTIVE (Medium, explicitly flagged as needing manual
      confirmation): the same functionality is reachable using the scan's
      configured session. This is NOT reported as confirmed vertical
-     escalation, because DBAS has no way to know from the outside whether
+     escalation, because Nyxel has no way to know from the outside whether
      the configured session already legitimately belongs to an admin
      account -- that's for the operator to confirm against their own
      account's actual role.

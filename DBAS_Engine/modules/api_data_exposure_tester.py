@@ -1,13 +1,13 @@
 """
-API Data Exposure Tester Module for DBAS.
+API Data Exposure Tester Module for Nyxel.
 
-Covers two related OWASP API Security Top 10 items that no other DBAS
+Covers two related OWASP API Security Top 10 items that no other Nyxel
 module tests:
 
   1. Excessive Data Exposure (API3): a JSON response includes sensitive
      fields the client was never meant to see -- often left in because the
      backend serializes a whole internal object rather than an explicit
-     response schema. Detected by walking every JSON response DBAS sees
+     response schema. Detected by walking every JSON response Nyxel sees
      for high-signal sensitive key names.
 
   2. Mass Assignment (API6): a form/JSON endpoint blindly binds every

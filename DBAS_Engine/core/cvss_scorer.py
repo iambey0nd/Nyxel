@@ -1,5 +1,5 @@
 """
-CVSS 3.1 Severity Scoring Utility for DBAS.
+CVSS 3.1 Severity Scoring Utility for Nyxel.
 
 Maps vulnerability names to standardized CVSS 3.1 scores, severity labels,
 and vector strings. Used by ReportManager and POCGenerator to attach
@@ -657,7 +657,7 @@ CVSS_DATABASE = {
     },
 }
 
-# How confident DBAS actually is that a finding is real, as a percentage --
+# How confident Nyxel actually is that a finding is real, as a percentage --
 # NOT a flat constant across every finding (a prior version hardcoded
 # "conf": 95 on every single DAST finding in server.py regardless of
 # module or evidence, which collapses the moment anyone compares two
@@ -670,13 +670,13 @@ CVSS_DATABASE = {
 # Tiers, highest to lowest certainty:
 #   AUTHORITATIVE (95): matched against an external, versioned vulnerability
 #     database (OSV.dev, trivy's own DB) using the database's own
-#     range-matching logic, not a DBAS heuristic.
-#   CONFIRMED (90): the default. DBAS observed the actual exploit outcome
+#     range-matching logic, not a Nyxel heuristic.
+#   CONFIRMED (90): the default. Nyxel observed the actual exploit outcome
 #     or a deterministic fact (a login that succeeded, a payload that
 #     executed, a header that is absent, a redirect that was followed) --
-#     this is the bulk of DBAS's findings.
+#     this is the bulk of Nyxel's findings.
 #   PROBABILISTIC (72): the underlying signal is inherently noisy even when
-#     DBAS's own logic is correct -- nmap's service-fingerprinting can
+#     Nyxel's own logic is correct -- nmap's service-fingerprinting can
 #     misidentify a service (confirmed in practice: macOS AirPlay/
 #     ControlCenter ports 5000/7000 fingerprinted as "rtsp"), and a timing
 #     side-channel (SQLi time-based) has statistical noise error-based/

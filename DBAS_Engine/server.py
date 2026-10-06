@@ -24,8 +24,8 @@ from fastapi.security import APIKeyHeader
 from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.middleware import SlowAPIMiddleware
-# Import DBASEngine from core
-from core.orchestrator import DBASEngine
+# Import NyxelEngine from core
+from core.orchestrator import NyxelEngine
 from core.rate_limit import limiter
 from core.suppression_store import add_suppression, remove_suppression, list_suppressions
 from core.auth.db import init_db
@@ -35,7 +35,7 @@ from core.auth import router as auth_router
 from core.auth import domains_router
 from core.auth import github_router
 from core.auth import integrations_router
-app = FastAPI(title="DBAS Scan Backend")
+app = FastAPI(title="Nyxel Scan Backend")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
@@ -432,19 +432,19 @@ def _format_pr_comment(findings: list, scan_failed_reason: Optional[str] = None)
     dashboard's own Findings page, not a separate judgment."""
     if scan_failed_reason:
         return (
-            "## 🛡️ DBAS Code Review\n\n"
+            "## 🛡️ Nyxel Code Review\n\n"
             f"The automated scan on this PR's head commit couldn't complete: {scan_failed_reason}\n\n"
             "_No findings are reported below because the scan didn't finish — this is not a clean bill of health._"
         )
     if not findings:
         return (
-            "## 🛡️ DBAS Code Review\n\n"
+            "## 🛡️ Nyxel Code Review\n\n"
             "No findings from static analysis or dependency auditing on this PR's head commit. "
             "This covers known-CVE dependencies and common code-level vulnerability patterns — "
             "it is not a substitute for a full dynamic assessment."
         )
     lines = [
-        "## 🛡️ DBAS Code Review",
+        "## 🛡️ Nyxel Code Review",
         "",
         f"Found **{len(findings)}** finding(s) on this PR's head commit (static analysis + dependency audit):",
         "",
@@ -459,7 +459,7 @@ def _format_pr_comment(findings: list, scan_failed_reason: Optional[str] = None)
         lines.append(f"| {emoji} | {name} | {sev} | {score} |")
     lines += [
         "",
-        "Full details (steps to reproduce, remediation) are in the DBAS dashboard's Findings page for this scan.",
+        "Full details (steps to reproduce, remediation) are in the Nyxel dashboard's Findings page for this scan.",
     ]
     return "\n".join(lines)
 
@@ -479,7 +479,7 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
     task itself crashes before posting, the PR simply gets no comment for
     that push, which is a silent failure visible only in this server's own
     logs. Acceptable for a v1: GitHub's own webhook delivery log (Settings
-    -> the App -> Advanced) shows every delivery DBAS received and can
+    -> the App -> Advanced) shows every delivery Nyxel received and can
     redeliver it, which is the operator's recovery path.
     """
     import core.github_integration as gh
@@ -526,7 +526,7 @@ async def _run_pr_review(payload: dict) -> None:
     db = SessionLocal()
     try:
         # installation_id isn't unique-constrained (see GithubConnection's
-        # docstring) -- if more than one DBAS user connected the same
+        # docstring) -- if more than one Nyxel user connected the same
         # installation, the first one found stands in for "this
         # installation is connected"; which specific user is credited
         # doesn't affect the scan or the comment.
@@ -534,7 +534,7 @@ async def _run_pr_review(payload: dict) -> None:
     finally:
         db.close()
     if not conn:
-        print(f"[!] PR Review webhook: installation {installation_id} isn't connected to any DBAS user, ignoring.")
+        print(f"[!] PR Review webhook: installation {installation_id} isn't connected to any Nyxel user, ignoring.")
         return
 
     try:
@@ -617,7 +617,7 @@ class ScanState:
         self.active_engine = None
         self.active_task = None
         self.error = None
-        self.operator = "DBAS UI"
+        self.operator = "Nyxel UI"
         self.scope = "Full Scan"
         self.intelligent_mode = False
         self.authorization = None
@@ -784,7 +784,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         # SCAScannerModule this target is a server-extracted upload (see
         # /api/scan/upload-codebase) so it never walks above the extraction
         # root looking for a "real project root" manifest, which would
-        # otherwise read DBAS's own directory tree.
+        # otherwise read Nyxel's own directory tree.
         "is_uploaded_codebase": os.path.abspath(req.target).startswith(os.path.abspath(UPLOADS_DIR) + os.sep),
         # Lets the saved history_db.json entry reuse this same REST-level
         # scan_id — see orchestrator.py/report_manager.py for why that
@@ -795,7 +795,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         "llm_model": req.llm_model or None,
     }
     try:
-        engine = DBASEngine(target=req.target, config=config)
+        engine = NyxelEngine(target=req.target, config=config)
         target_state.active_engine = engine
         mods = req.modules
         is_codebase = req.scan_mode == "SAST" or os.path.isdir(req.target)
@@ -1045,7 +1045,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 mod["progress"] = 100
         target_state.status = "completed"
         target_state.progress = 100
-        target_state.logs.append("[✓] DBAS Audit Complete.")
+        target_state.logs.append("[✓] Nyxel Audit Complete.")
         await _notify_scan_completed(req.target, scan_id)
     except Exception as e:
         target_state.status = "failed"
@@ -1132,7 +1132,7 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
         if is_public_hostname(target_host):
             # A real internet-facing hostname has technical ownership proof
             # available (DNS/file/meta-tag — see core/domain_verification.py)
-            # and DBAS now requires it instead of accepting a free-text claim
+            # and Nyxel now requires it instead of accepting a free-text claim
             # or a locally-signed file, neither of which actually touches the
             # target. This is the one case self-declared/signed-file can't
             # satisfy — see core/auth/models.py's Domain docstring for why.
@@ -1149,7 +1149,7 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
                                f"Domains page before scanning it.",
                     )
                 authorization = make_domain_verified(
-                    authorized_by=domain.owner.name if domain.owner else "DBAS UI",
+                    authorized_by=domain.owner.name if domain.owner else "Nyxel UI",
                     hostname=domain.hostname,
                     method=domain.verification_method,
                     verified_at=domain.verified_at.isoformat() if domain.verified_at else "",
@@ -1167,7 +1167,7 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
                 except AuthorizationError as e:
                     raise HTTPException(status_code=400, detail=f"Scope check failed: {e}")
         elif req.confirm_authorized:
-            authorization = make_self_declared("DBAS UI", req.confirm_authorized)
+            authorization = make_self_declared("Nyxel UI", req.confirm_authorized)
         else:
             raise HTTPException(
                 status_code=400,
@@ -1660,7 +1660,7 @@ def get_llm_status():
         "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
         "groq": bool(os.environ.get("GROQ_API_KEY")),
         # Ollama needs no API key -- it's "configured" in the sense that
-        # DBAS will try it, but whether a local server is actually running
+        # Nyxel will try it, but whether a local server is actually running
         # is only known once a scan attempts to reach it.
         "ollama": True,
     }
@@ -1780,7 +1780,7 @@ def get_scan_history_item(scan_id: str):
 
 @app.get("/api/knowledge", dependencies=[Depends(verify_api_key)])
 def get_knowledge_base():
-    """Every vulnerability class DBAS knows about, with its real CVSS
+    """Every vulnerability class Nyxel knows about, with its real CVSS
     scoring, business impact, remediation steps, and references -- the same
     data every scan report already draws from, just made browsable on its
     own rather than only ever appearing attached to a specific finding."""
@@ -1809,7 +1809,7 @@ def get_knowledge_base():
 @app.get("/api/assets", dependencies=[Depends(verify_api_key)])
 def get_discovered_assets():
     """Aggregated asset inventory built from every scan's Apex Collector
-    (recon/crawl) results -- data DBAS already collects on every DAST scan
+    (recon/crawl) results -- data Nyxel already collects on every DAST scan
     but never surfaced anywhere beyond feeding it to the other DAST modules.
     Reads each scan's full JSON report off disk (history_db.json itself only
     stores the summarized finding list, not the raw crawl results) and
@@ -2057,7 +2057,7 @@ def get_dashboard():
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DBAS SAST Management Dashboard</title>
+    <title>Nyxel SAST Management Dashboard</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -2332,8 +2332,8 @@ def get_dashboard():
 <body>
     <div class="sidebar">
         <div class="logo-section">
-            <div class="logo-icon">D</div>
-            <div class="logo-text">DBAS SAST</div>
+            <div class="logo-icon">N</div>
+            <div class="logo-text">Nyxel SAST</div>
         </div>
         <div class="nav-menu">
             <div id="nav-history" class="nav-item active" onclick="switchTab('history')">Scan History</div>
@@ -2587,7 +2587,7 @@ def get_dashboard():
         }
         
         function triggerNewScan() {
-            const target = prompt("Enter codebase absolute directory path to scan:", "/Users/James/Downloads/DBAS_2");
+            const target = prompt("Enter codebase absolute directory path to scan:", "/Users/James/Downloads/Nyxel_2");
             if (!target) return;
             fetch('/api/scan/start', {
                 method: 'POST',

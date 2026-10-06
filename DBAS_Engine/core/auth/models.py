@@ -1,5 +1,5 @@
 """
-SQLAlchemy models for DBAS's user/team accounts.
+SQLAlchemy models for Nyxel's user/team accounts.
 
 Roles (matching the original product spec's "Team Management" page):
   admin   — full access: run scans, manage authorization records, invite/
@@ -105,7 +105,7 @@ class Domain(Base):
     """
     A registered target domain and its ownership-verification state.
 
-    DBAS previously had no technical proof that whoever launched a scan
+    Nyxel previously had no technical proof that whoever launched a scan
     actually controlled the target -- "authorization" was either free-text
     self-declaration or a locally-signed file (see core/authorization.py),
     neither of which touches the target itself. This closes that gap the
@@ -146,7 +146,7 @@ class Domain(Base):
 
 class GithubConnection(Base):
     """
-    One connected GitHub App installation per DBAS user, so Code Review can
+    One connected GitHub App installation per Nyxel user, so Code Review can
     import a repo directly instead of requiring a manual zip upload.
 
     Deliberately built on a GitHub APP installation, not a plain OAuth App
@@ -156,8 +156,8 @@ class GithubConnection(Base):
     only needs to read one repo's source should ever hold. A GitHub App
     installation is scoped by GitHub itself to exactly the repositories
     the user selected during install ("All repositories" or specific
-    ones) -- DBAS's own API calls are then physically incapable of
-    reaching anything outside that set, enforced by GitHub, not by DBAS's
+    ones) -- Nyxel's own API calls are then physically incapable of
+    reaching anything outside that set, enforced by GitHub, not by Nyxel's
     own restraint.
 
     No user token is stored here at all, encrypted or otherwise -- unlike
@@ -193,12 +193,12 @@ _SEVERITY_ORDER = ("Info", "Low", "Medium", "High", "Critical")
 
 class NotificationIntegration(Base):
     """
-    A webhook DBAS posts a message to when a scan completes, if that scan's
+    A webhook Nyxel posts a message to when a scan completes, if that scan's
     highest severity finding meets min_severity. Two flavors share this one
     table rather than separate models: 'slack' (Slack's incoming-webhook
     payload shape) and 'webhook' (a plain JSON POST for anything else --
     Jira automation rules, Microsoft Teams, a custom receiver, etc. can all
-    consume a generic payload without DBAS needing to speak their specific
+    consume a generic payload without Nyxel needing to speak their specific
     API). No email integration yet -- this codebase has no SMTP/email-
     provider config anywhere to build on, which is a meaningfully bigger
     addition than "POST to a URL"; left for later rather than half-built

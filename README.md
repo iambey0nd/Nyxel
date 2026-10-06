@@ -1,6 +1,6 @@
-# DBAS: Dynamic & Static Analysis Security Suite
+# Nyxel: AI-Augmented Vulnerability Assessment & Penetration Testing Platform
 
-DBAS is a unified, enterprise-grade Application Security Testing (AST) platform. It combines static code analysis (SAST), software composition analysis (SCA) with auto-remediation, and dynamic web application vulnerability testing (DAST) with browser automation and WAF evasion capabilities.
+Nyxel is a unified, enterprise-grade Application Security Testing (AST) platform. It combines static code analysis (SAST), software composition analysis (SCA) with auto-remediation, and dynamic web application vulnerability testing (DAST) with browser automation and WAF evasion capabilities.
 
 ---
 
@@ -60,7 +60,7 @@ npm install
 You can easily launch the web-based administrative console using the automated startup script:
 
 ```bash
-./run_dbas.sh
+./run_nyxel.sh
 ```
 *(Automatically builds the frontend, starts the backend, and opens `http://localhost:8000`)*
 

@@ -1,5 +1,5 @@
 """
-Reflected XSS Scanner Module for DBAS.
+Reflected XSS Scanner Module for Nyxel.
 
 Tests URL parameters and form fields for reflected cross-site scripting
 vulnerabilities by injecting XSS probes and checking if the payload

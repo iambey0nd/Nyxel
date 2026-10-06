@@ -1,13 +1,13 @@
 """
 Minimal, deliberately-vulnerable local HTTP app used ONLY as a regression
-fixture for DBAS's own test suite (tests/test_regression.py).
+fixture for Nyxel's own test suite (tests/test_regression.py).
 
 Stdlib-only (http.server) so the suite needs no extra dependencies and runs
 entirely on 127.0.0.1 — no external network access required, which matters
 in sandboxed CI/dev environments that block outbound traffic.
 
 This is NOT a general-purpose vulnerable app (like DVWA/testfire) — every
-endpoint here exists to reproduce one specific bug class DBAS's modules were
+endpoint here exists to reproduce one specific bug class Nyxel's modules were
 fixed for this development cycle, so a future change that reintroduces one
 of those bugs gets caught automatically instead of only being noticed the
 next time someone happens to paste a live scan log.

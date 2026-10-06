@@ -40,7 +40,7 @@ export function LandingPage() {
           Not Just Findings.
         </h1>
         <p className="mx-auto mt-6 max-w-xl text-lg text-text-secondary">
-          DBAS runs live DAST and SAST assessments against your app, chains vulnerabilities into
+          Nyxel runs live DAST and SAST assessments against your app, chains vulnerabilities into
           real attack paths, and hands you a PoC and a fix — not a CVE list.
         </p>
 

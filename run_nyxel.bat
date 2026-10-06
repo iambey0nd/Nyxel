@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 echo ==================================================
-echo           Starting DBAS Deployment Suite (Win)
+echo           Starting Nyxel Deployment Suite (Win)
 echo ==================================================
 
 :: Get the absolute directory of this script
@@ -29,12 +29,12 @@ if not exist "%BASE_DIR%venv" (
     python -m venv venv
     echo [*] Upgrading pip...
     call "%BASE_DIR%venv\Scripts\pip" install --upgrade pip
-    echo [*] Installing DBAS engine dependencies from requirements.txt...
+    echo [*] Installing Nyxel engine dependencies from requirements.txt...
     call "%BASE_DIR%venv\Scripts\pip" install -r "%BASE_DIR%requirements.txt"
 )
 
 :: 4. Open browser tab to the localhost port
-echo [*] Opening DBAS Dashboard at http://localhost:8000...
+echo [*] Opening Nyxel Dashboard at http://localhost:8000...
 start http://localhost:8000
 
 :: 5. Boot FastAPI Backend

@@ -11,7 +11,7 @@ from modules.credential_stuffer import CredentialStuffer
 
 class CredentialStufferWrapperModule(BaseModule):
     """
-    Wrapper for the CredentialStuffer plugin to make it compatible with DBAS Engine.
+    Wrapper for the CredentialStuffer plugin to make it compatible with Nyxel Engine.
     """
     def __init__(self, target: str, config: dict):
         super().__init__(target, config)

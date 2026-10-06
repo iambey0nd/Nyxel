@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Single-command DBAS launcher -- run from anywhere, e.g.:
-#   ~/Downloads/DBAS-FINAL/run_dbas.sh
+# Single-command Nyxel launcher -- run from anywhere, e.g.:
+#   ~/Downloads/DBAS-FINAL/run_nyxel.sh
 #       Starts the product itself: backend (FastAPI) + dashboard (React).
 #       Nothing is scanned -- this just brings the app up so you can drive
 #       it from the UI. Runs in the foreground; Ctrl+C stops both.
 #
-#   ~/Downloads/DBAS-FINAL/run_dbas.sh --target https://... [any cli.py flag]
+#   ~/Downloads/DBAS-FINAL/run_nyxel.sh --target https://... [any cli.py flag]
 #       Advanced/CLI use: runs a scan directly via cli.py instead of
 #       starting the app. Passed straight through, see --help.
 set -euo pipefail
@@ -40,12 +40,12 @@ fi
 port_in_use() { lsof -i ":$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
 if port_in_use "$BACKEND_PORT"; then
-    echo "[!] Port $BACKEND_PORT is already in use -- is DBAS already running?" >&2
+    echo "[!] Port $BACKEND_PORT is already in use -- is Nyxel already running?" >&2
     echo "    Check with: lsof -i :$BACKEND_PORT" >&2
     exit 1
 fi
 if port_in_use "$FRONTEND_PORT"; then
-    echo "[!] Port $FRONTEND_PORT is already in use -- is DBAS already running?" >&2
+    echo "[!] Port $FRONTEND_PORT is already in use -- is Nyxel already running?" >&2
     echo "    Check with: lsof -i :$FRONTEND_PORT" >&2
     exit 1
 fi
@@ -55,7 +55,7 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "[*] Starting DBAS's auth database..."
+echo "[*] Starting Nyxel's auth database..."
 docker compose -f "$SCRIPT_DIR/docker-compose.dev.yml" up -d
 
 echo "[*] Starting backend (FastAPI) on :$BACKEND_PORT..."
@@ -68,7 +68,7 @@ FRONTEND_PID=$!
 
 cleanup() {
     echo ""
-    echo "[*] Stopping DBAS..."
+    echo "[*] Stopping Nyxel..."
     kill "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
     wait "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
 }

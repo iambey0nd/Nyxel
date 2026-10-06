@@ -125,7 +125,7 @@ export function PRReviewsPage() {
               <li>
                 Under <strong>Subscribe to events</strong>, check <strong>Pull request</strong>.
               </li>
-              <li>Save, then restart the DBAS backend so it picks up the new environment variable.</li>
+              <li>Save, then restart the Nyxel backend so it picks up the new environment variable.</li>
             </ol>
             <CodeBlock label="bash" code={'# generate a webhook secret\nopenssl rand -hex 32'} />
           </CardBody>

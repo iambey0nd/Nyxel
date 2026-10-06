@@ -41,7 +41,7 @@ export function AcceptInvitePage() {
           <div className="flex size-11 items-center justify-center rounded-xl bg-accent text-white shadow-sm">
             <ShieldCheck className="size-5.5" strokeWidth={2.5} />
           </div>
-          <p className="text-lg font-bold text-text">DBAS</p>
+          <p className="text-lg font-bold text-text">Nyxel</p>
         </div>
 
         <Card>
@@ -57,7 +57,7 @@ export function AcceptInvitePage() {
                 <div>
                   <h1 className="flex items-center gap-2 text-base font-semibold text-text">
                     <UserPlus className="size-4 text-accent" />
-                    Join DBAS
+                    Join Nyxel
                   </h1>
                   <p className="mt-1 text-xs text-text-muted">
                     Invited as <span className="font-medium text-text">{invite?.email}</span>{' '}

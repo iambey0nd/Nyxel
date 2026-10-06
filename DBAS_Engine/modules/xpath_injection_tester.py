@@ -1,5 +1,5 @@
 """
-XPath Injection Tester Module for DBAS.
+XPath Injection Tester Module for Nyxel.
 
 Tests URL parameters and form fields for XPath injection — unsanitized input
 reaching an XPath query (an XML-backed login or search feature building

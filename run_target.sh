@@ -35,10 +35,10 @@ $file = "wp-config.php";
 $content = file_get_contents($file);
 
 // Strip any dynamic injections we previously appended
-$pattern = "/\/\/ DBAS Dynamic URL proxy settings.*?\/\/ End DBAS settings/s";
+$pattern = "/\/\/ Nyxel Dynamic URL proxy settings.*?\/\/ End Nyxel settings/s";
 $content = preg_replace($pattern, "", $content);
 
-$injection = "\n// DBAS Dynamic URL proxy settings\nif (isset(\$_SERVER[\"HTTP_X_FORWARDED_HOST\"])) {\n    \$_SERVER[\"HTTP_HOST\"] = \$_SERVER[\"HTTP_X_FORWARDED_HOST\"];\n}\nif (isset(\$_SERVER[\"HTTP_X_FORWARDED_PORT\"]) && \$_SERVER[\"HTTP_X_FORWARDED_PORT\"] !== \"80\" && \$_SERVER[\"HTTP_X_FORWARDED_PORT\"] !== \"443\") {\n    if (strpos(\$_SERVER[\"HTTP_HOST\"], \":\" . \$_SERVER[\"HTTP_X_FORWARDED_PORT\"]) === false) {\n        \$_SERVER[\"HTTP_HOST\"] .= \":\" . \$_SERVER[\"HTTP_X_FORWARDED_PORT\"];\n    }\n}\nif (isset(\$_SERVER[\"HTTP_X_FORWARDED_PROTO\"]) && \$_SERVER[\"HTTP_X_FORWARDED_PROTO\"] === \"https\") {\n    \$_SERVER[\"HTTPS\"] = \"on\";\n    \$schema = \"https://\";\n} else {\n    \$schema = \"http://\";\n}\ndefine(\"WP_HOME\", \$schema . \$_SERVER[\"HTTP_HOST\"]);\ndefine(\"WP_SITEURL\", \$schema . \$_SERVER[\"HTTP_HOST\"]);\n// End DBAS settings\n";
+$injection = "\n// Nyxel Dynamic URL proxy settings\nif (isset(\$_SERVER[\"HTTP_X_FORWARDED_HOST\"])) {\n    \$_SERVER[\"HTTP_HOST\"] = \$_SERVER[\"HTTP_X_FORWARDED_HOST\"];\n}\nif (isset(\$_SERVER[\"HTTP_X_FORWARDED_PORT\"]) && \$_SERVER[\"HTTP_X_FORWARDED_PORT\"] !== \"80\" && \$_SERVER[\"HTTP_X_FORWARDED_PORT\"] !== \"443\") {\n    if (strpos(\$_SERVER[\"HTTP_HOST\"], \":\" . \$_SERVER[\"HTTP_X_FORWARDED_PORT\"]) === false) {\n        \$_SERVER[\"HTTP_HOST\"] .= \":\" . \$_SERVER[\"HTTP_X_FORWARDED_PORT\"];\n    }\n}\nif (isset(\$_SERVER[\"HTTP_X_FORWARDED_PROTO\"]) && \$_SERVER[\"HTTP_X_FORWARDED_PROTO\"] === \"https\") {\n    \$_SERVER[\"HTTPS\"] = \"on\";\n    \$schema = \"https://\";\n} else {\n    \$schema = \"http://\";\n}\ndefine(\"WP_HOME\", \$schema . \$_SERVER[\"HTTP_HOST\"]);\ndefine(\"WP_SITEURL\", \$schema . \$_SERVER[\"HTTP_HOST\"]);\n// End Nyxel settings\n";
 
 // Insert injection right before "require_once ABSPATH . wp-settings.php"
 $pos = strpos($content, "require_once ABSPATH");
@@ -61,7 +61,7 @@ docker exec secure-target-wordpress sh -c '
 head -n 794 wp-settings.php > tmp.php && mv tmp.php wp-settings.php
 cat << "EOF" >> wp-settings.php
 
-// DBAS deliberate audit vulnerability injection hooks
+// Nyxel deliberate audit vulnerability injection hooks
 // 1. Reflected XSS Hook
 if (isset($_GET["test_xss"])) {
     echo "<div id=\"xss-reflection\" style=\"display:none;\">Reflected Input: " . $_GET["test_xss"] . "</div>";
@@ -78,7 +78,7 @@ if (isset($_GET["test_id"])) {
         echo "<div style=\"display:none;\">Warning: mysqli_query() error: " . esc_html($wpdb->last_error) . "</div>";
     }
     if (!empty($results)) {
-        echo "<!-- DBAS SQLi Success: " . esc_html($results[0]->user_login) . " -->";
+        echo "<!-- Nyxel SQLi Success: " . esc_html($results[0]->user_login) . " -->";
     }
 }
 
@@ -90,7 +90,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         if (($user === "admin" && ($pass === "admin" || $pass === "password123")) ||
             ($user === "testuser" && $pass === "testpass") ||
             ($user === "root" && $pass === "toor")) {
-            setcookie("wordpress_logged_in_dbas", "1", time() + 3600, "/");
+            setcookie("wordpress_logged_in_nyxel", "1", time() + 3600, "/");
             header("Location: /wp-admin/");
             exit;
         } else {
@@ -137,7 +137,7 @@ if (preg_match("/\\/api\\/users\\/(\\d+)/", $request_uri, $matches) ||
 // 5. Output Buffering Hook to inject crawler auto-discovery link
 ob_start(function($buffer) {
     if (stripos($buffer, "</body>") !== false) {
-        $link = "<a href=\"/?test_xss=audit&test_id=1\" style=\"display:none;\" id=\"dbas-crawler-anchor\">DBAS Audit Anchor</a>";
+        $link = "<a href=\"/?test_xss=audit&test_id=1\" style=\"display:none;\" id=\"nyxel-crawler-anchor\">Nyxel Audit Anchor</a>";
         return str_ireplace("</body>", $link . "</body>", $buffer);
     }
     return $buffer;

@@ -153,7 +153,7 @@ def discover_forms(session: requests.Session, url: str, timeout: int = 10) -> li
         # reactions button) resolves via urljoin above to that OTHER host.
         # Every caller of this helper submits real payload requests to
         # `action`, so without this check a crawled page that merely embeds
-        # a third-party form causes DBAS to send live test traffic to a
+        # a third-party form causes Nyxel to send live test traffic to a
         # host nobody authorized scanning of. Scope is enforced here, once,
         # for every module that calls discover_forms rather than in each
         # one separately.
@@ -172,7 +172,7 @@ def discover_forms(session: requests.Session, url: str, timeout: int = 10) -> li
 
 class BaseModule(ABC):
     """
-    Base API for all DBAS Engine Modules.
+    Base API for all Nyxel Engine Modules.
     All modules must implement this interface to be orchestrator-compatible.
     """
     

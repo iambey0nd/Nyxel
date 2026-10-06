@@ -3,7 +3,7 @@
 
 /*
  * Design tokens — dark, high-contrast security-tool theme (Strix-inspired
- * layout/density, DBAS's own violet accent).
+ * layout/density, Nyxel's own violet accent).
  * Tailwind v4's @theme block auto-generates utility classes from these
  * (e.g. --color-accent below becomes `bg-accent`, `text-accent`, `border-accent`).
  * Keep hardcoded hex values out of components — use these utilities instead,

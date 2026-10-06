@@ -1,5 +1,5 @@
 """
-Domain ownership verification for DBAS.
+Domain ownership verification for Nyxel.
 
 Three methods, matching the standard pattern used by Google Search
 Console, Let's Encrypt (DNS-01/HTTP-01), and Bing Webmaster Tools: prove
@@ -11,7 +11,7 @@ verified row here.
 
 This deliberately does NOT attempt to verify IP addresses, localhost, or
 private/internal hostnames (see is_public_hostname below) -- there is no
-DNS zone or web presence to prove ownership of for those, and DBAS's
+DNS zone or web presence to prove ownership of for those, and Nyxel's
 existing self-declared/signed-file authorization (core/authorization.py)
 already covers "infra you personally own or have standing permission
 for," which is the actual real-world case those targets represent.
@@ -64,7 +64,7 @@ def is_public_hostname(host: str) -> bool:
     verification actually makes sense for. False for anything with no
     external DNS zone or web presence to prove ownership of -- a bare IP,
     localhost, or a private/loopback/link-local address -- which fall
-    back to DBAS's existing self-declared/signed-file authorization
+    back to Nyxel's existing self-declared/signed-file authorization
     instead of domain verification.
     """
     if not host:

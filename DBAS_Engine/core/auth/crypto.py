@@ -1,5 +1,5 @@
 """
-Encryption-at-rest for secrets DBAS's own database stores on an
+Encryption-at-rest for secrets Nyxel's own database stores on an
 operator's behalf -- as opposed to target credentials a scan uses
 in-memory (session cookies, scan passwords), which are a separate,
 already-documented tradeoff (they land in plaintext inside PoC evidence

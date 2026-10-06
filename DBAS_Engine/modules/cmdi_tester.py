@@ -1,5 +1,5 @@
 """
-OS Command Injection Tester Module for DBAS.
+OS Command Injection Tester Module for Nyxel.
 
 Tests URL/form parameters for command injection: does attacker-controlled
 input reach a shell invocation on the server (os.system/exec/subprocess with

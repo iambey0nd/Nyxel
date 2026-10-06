@@ -1,5 +1,5 @@
 """
-LFI / Path Traversal Tester Module for DBAS.
+LFI / Path Traversal Tester Module for Nyxel.
 
 Tests URL parameters and form fields commonly wired to server-side file
 inclusion (e.g. ?page=, ?file=, ?template=, ?include=) for local file
@@ -22,7 +22,7 @@ Detection method — three tiers, in decreasing order of certainty:
   3. RFI: like SSRF, blind RFI needs an internet-reachable callback to
      confirm conclusively. If config["ssrf_callback_url"] is set (shared
      with SSRFTesterModule — same requirement, same operator-owned service),
-     DBAS injects it as a candidate "page"/"template" value and reports that
+     Nyxel injects it as a candidate "page"/"template" value and reports that
      a probe was sent, without claiming to have verified it — see
      ssrf_tester.py's docstring for why that honesty matters here too.
 
@@ -428,7 +428,7 @@ class LFITesterModule(BaseModule):
             findings.append({
                 "type": "rfi_probe_sent", "parameter": param_name,
                 "payload": self.callback_url, "url": test_url,
-                "note": "RFI probe sent to the configured callback URL. DBAS cannot verify inbound "
+                "note": "RFI probe sent to the configured callback URL. Nyxel cannot verify inbound "
                         "hits on an external callback service — check it directly.",
             })
 

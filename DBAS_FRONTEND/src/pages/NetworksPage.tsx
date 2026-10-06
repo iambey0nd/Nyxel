@@ -77,7 +77,7 @@ export function NetworksPage() {
               onChange={(e) => setHost(e.target.value)}
             />
             <p className="text-xs text-text-muted">
-              Requires <code className="font-mono">nmap</code> to be installed on the DBAS server. Every open port is
+              Requires <code className="font-mono">nmap</code> to be installed on the Nyxel server. Every open port is
               recorded, but only services that are inherently risky to expose directly (unauthenticated-by-default
               databases/admin APIs, plaintext remote-access protocols) are flagged as findings.
             </p>

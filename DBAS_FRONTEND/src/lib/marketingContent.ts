@@ -111,4 +111,4 @@ export const PLANS: {
 ]
 
 // Replace with a real inbox before this goes in front of customers.
-export const SALES_EMAIL = 'sales@dbas.security'
+export const SALES_EMAIL = 'sales@nyxel.security'

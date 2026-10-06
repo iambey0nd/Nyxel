@@ -1,5 +1,5 @@
 """
-Regression suite for DBAS Engine bug fixes.
+Regression suite for Nyxel Engine bug fixes.
 
 Runs entirely against the local stdlib vulnerable app in
 tests/fixtures/vuln_app.py — no external network access needed, so this
@@ -55,7 +55,7 @@ from datetime import datetime
 from core.poc_generator import POCGenerator
 from core.report_manager import ReportManager
 from core.suppression_store import add_suppression, remove_suppression, compute_fingerprint, _STORE_PATH as _SUPPRESSION_STORE_PATH
-from core.orchestrator import DBASEngine
+from core.orchestrator import NyxelEngine
 import threading
 import time
 
@@ -305,7 +305,7 @@ class TestSessionAuditor(unittest.TestCase):
             # lines 232-233), neither of which this fixture's /session/login
             # ever claimed to enforce -- its docstring only promises to fix
             # fixation ("ALWAYS issues a fresh token... no fixation"). A
-            # concurrent-session-limit finding here is DBAS correctly
+            # concurrent-session-limit finding here is Nyxel correctly
             # reporting a real, if low-severity/policy-dependent, fact about
             # the fixture (see No_Concurrent_Session_Limit's own remediation
             # text: "policy decision, not automatically a vulnerability") --
@@ -543,7 +543,7 @@ def _chromium_available() -> bool:
     browser binary can't be downloaded, so the full-module test below skips
     itself here rather than failing the suite -- it still provides real
     coverage on any machine (e.g. the maintainer's own) that has Playwright's
-    browsers installed, since DBAS's requirements.txt already pins Playwright
+    browsers installed, since Nyxel's requirements.txt already pins Playwright
     for the Bot Evaluator / Dictionary Attack modules.
     """
     try:
@@ -644,7 +644,7 @@ def _concurrent_audit_writer(audit_dir, iterations):
     multiprocessing worker (must be a top-level, picklable function -- macOS
     defaults to the 'spawn' start method) that repoints core.audit_log at a
     scratch directory and hammers it with scan_started/scan_completed pairs,
-    simulating what actually happens when two or more DBAS scans run at the
+    simulating what actually happens when two or more Nyxel scans run at the
     same time on one machine: multiple separate OS processes all appending
     to the same audit.jsonl.
     """
@@ -1052,7 +1052,7 @@ class TestOrchestratorResilience(unittest.TestCase):
     """
 
     def test_hanging_module_does_not_block_the_event_loop(self):
-        engine = DBASEngine("http://example.com", {})
+        engine = NyxelEngine("http://example.com", {})
 
         async def run_it():
             start = time.time()
@@ -1064,7 +1064,7 @@ class TestOrchestratorResilience(unittest.TestCase):
         self.assertIn("timed out", result.get("error", ""))
 
     def test_raising_module_is_isolated_and_does_not_propagate(self):
-        engine = DBASEngine("http://example.com", {})
+        engine = NyxelEngine("http://example.com", {})
 
         async def run_it():
             display, result, poc_events = await engine._run_module_async(_RaisingModule(), timeout=5)
@@ -1078,7 +1078,7 @@ class TestOrchestratorResilience(unittest.TestCase):
         # Two modules "staggered" the same way orchestrator.py's Stage 3
         # does (one asyncio task per module, gathered together) -- the
         # crashing one must not take down the other's result.
-        engine = DBASEngine("http://example.com", {})
+        engine = NyxelEngine("http://example.com", {})
         fast = _FastModule()
 
         async def run_both():

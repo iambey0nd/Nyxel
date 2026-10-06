@@ -90,7 +90,7 @@ export function ChatPage() {
               <div className="flex size-12 items-center justify-center rounded-full bg-accent-soft text-accent-text">
                 <MessageSquare className="size-5" />
               </div>
-              <p className="mt-3 text-sm font-medium text-text">Ask the DBAS Security Assistant</p>
+              <p className="mt-3 text-sm font-medium text-text">Ask the Nyxel Security Assistant</p>
               <p className="mt-1 max-w-sm text-xs text-text-muted">
                 Pick a scan above to ground answers in its actual findings, or ask general security questions.
                 Advisory only — it can't start, stop, or change anything.

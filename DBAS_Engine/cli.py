@@ -2,11 +2,11 @@ import argparse
 import sys
 import asyncio
 
-from core.orchestrator import DBASEngine
+from core.orchestrator import NyxelEngine
 
 def main():
     parser = argparse.ArgumentParser(
-        description="DBAS Unified Engine",
+        description="Nyxel Unified Engine",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -28,12 +28,12 @@ Examples:
     parser.add_argument("--attack-pattern", default="", choices=["fast", "slow", "distributed", "adaptive"], help="Credential Stuffer pacing pattern (default: 'fast' with --fast-mode, else 'slow'). 'distributed' needs --proxy-file to actually rotate source IPs.")
     parser.add_argument("--concurrent-session-count", type=int, default=3, help="Number of simultaneous logins Session Security Tester uses to test concurrent-session limits")
     parser.add_argument("--session-timeout-wait", type=int, default=0, help="Seconds Session Security Tester should wait idle before rechecking session validity (0 = skip this real-timeout check; requires --protected-url)")
-    parser.add_argument("--operator", default="DBAS Automated", help="Name of the operator running the scan (for report metadata)")
+    parser.add_argument("--operator", default="Nyxel Automated", help="Name of the operator running the scan (for report metadata)")
     parser.add_argument("--scope", default="Full Scan", help="Scan scope description (for report metadata)")
     parser.add_argument("--session-cookie", default="", help="Pre-authenticated session cookie string (e.g. 'session=abc123xyz')")
     parser.add_argument("--secondary-session-cookie", default="", help="A SECOND, independently authenticated session's cookie string, for a different user account. Enables IDOR Tester's cross-session check: proving one account can read another account's data, instead of only the weaker single-identity heuristics (sequential-ID enumeration, control-response comparison).")
-    parser.add_argument("--ssrf-callback-url", default="", help="A URL from a callback/collaborator service you control (Burp Collaborator, interactsh, webhook.site, etc.). SSRF Tester injects it into candidate parameters and logs that a probe was sent -- DBAS cannot check that external service's inbox itself, so check it directly for inbound hits.")
-    parser.add_argument("--jwt-token", default="", help="A captured JWT to test (JWT Tester). If not supplied, DBAS looks for a JWT-shaped value inside --session-cookie automatically.")
+    parser.add_argument("--ssrf-callback-url", default="", help="A URL from a callback/collaborator service you control (Burp Collaborator, interactsh, webhook.site, etc.). SSRF Tester injects it into candidate parameters and logs that a probe was sent -- Nyxel cannot check that external service's inbox itself, so check it directly for inbound hits.")
+    parser.add_argument("--jwt-token", default="", help="A captured JWT to test (JWT Tester). If not supplied, Nyxel looks for a JWT-shaped value inside --session-cookie automatically.")
     parser.add_argument("--jwt-cookie-name", default="", help="If the JWT is sent back as a named cookie rather than an Authorization: Bearer header, the cookie's name. Used by JWT Tester's forged-token replay checks.")
     parser.add_argument("--storage-state", default="", help="Path to Playwright storage state JSON file")
     parser.add_argument("--download-media", action="store_true", help="Download images and media files during crawling")
@@ -69,11 +69,11 @@ Examples:
     parser.add_argument("--llm-base-url", default="", help="Base URL for --llm-provider ollama (default: http://localhost:11434). Ignored for provider anthropic/groq.")
     parser.add_argument("--dict-attack-max-passwords", type=int, default=25, help="Number of passwords Dictionary Attack tries from its wordlist (which has 9999 entries) before stopping. Module estimates its own timeout from this so a larger value won't get silently truncated, but a large run will genuinely take a long time (Selenium-driven, ~10-15s/attempt).")
     parser.add_argument("--dict-attack-verbose", action="store_true", help="Print per-attempt diagnostics for Dictionary Attack: which URL/keyword decided pass or fail for each password tried. Off by default (noisy across a full wordlist) -- turn on when a run looks wrong against a real target and you need to see why a specific attempt was classified as a failure.")
-    parser.add_argument("--remediation-check", default="", help="Path to a prior DBAS JSON report (reports/dbas_report_*.json). Retests every finding in it against the current target and classifies each as Fixed/Still Vulnerable/Inconclusive. Implies the 'remediation_check' module regardless of --modules.")
+    parser.add_argument("--remediation-check", default="", help="Path to a prior Nyxel JSON report (reports/dbas_report_*.json). Retests every finding in it against the current target and classifies each as Fixed/Still Vulnerable/Inconclusive. Implies the 'remediation_check' module regardless of --modules.")
     parser.add_argument("--verify-audit-log", action="store_true", help="Verify the hash-chained audit_log/audit.jsonl hasn't been edited or had entries removed since they were written, then exit. Does not require --target/--authorization.")
     parser.add_argument("--sign-authorization", default="", metavar="PATH", help="Sign (or re-sign) an authorization JSON file at PATH with a local HMAC key, then exit. Required before --authorization <path> will accept that file. Does not require --target.")
     parser.add_argument("--authorization", default="", help="Path to a structured engagement authorization JSON file (see config/authorization.example.json). Enforces that --target is within the written scope before scanning.")
-    parser.add_argument("--confirm-authorized", default="", help="Alternative to --authorization for ad-hoc/dev testing: a short free-text statement of why you're authorized to test this target (e.g. \"infra I personally own\"). No scope list is enforced in this mode. One of --authorization or --confirm-authorized is REQUIRED -- DBAS refuses to scan without one.")
+    parser.add_argument("--confirm-authorized", default="", help="Alternative to --authorization for ad-hoc/dev testing: a short free-text statement of why you're authorized to test this target (e.g. \"infra I personally own\"). No scope list is enforced in this mode. One of --authorization or --confirm-authorized is REQUIRED -- Nyxel refuses to scan without one.")
 
     args = parser.parse_args()
 
@@ -101,7 +101,7 @@ Examples:
         sys.exit(1)
 
     # -- Engagement authorization & scope enforcement --------------------
-    # DBAS is an authorized VAPT tool: refuse to run an actual scan against
+    # Nyxel is an authorized VAPT tool: refuse to run an actual scan against
     # a target without an explicit authorization. --sast-update and
     # --sast-ignore below don't touch a target at all (ruleset maintenance /
     # local triage-file bookkeeping) so they're exempt and checked first.
@@ -305,7 +305,7 @@ Examples:
             print(f"[*] Proxy validation: {len(result['alive'])} alive, {len(result['dead'])} dead. Using {len(result['alive'])} proxies.")
         config["proxies"] = pm.proxies
     
-    engine = DBASEngine(target=args.target, config=config)
+    engine = NyxelEngine(target=args.target, config=config)
     
     import os
     is_codebase = os.path.isdir(args.target)
@@ -433,7 +433,7 @@ Examples:
         mode_label = "Codebase Static Analysis (SAST)"
     else:
         mode_label = "Intelligent (Recon-Driven)" if config["intelligent_mode"] else "Brute-Force (All Modules)"
-    print(f"\n[+] Executing DBAS Scan against {args.target}")
+    print(f"\n[+] Executing Nyxel Scan against {args.target}")
     print(f"[*] Scan Mode : {mode_label}")
     
     # Execute orchestrator pipeline
@@ -466,5 +466,5 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\n[-] DBAS execution aborted by user.")
+        print("\n[-] Nyxel execution aborted by user.")
         sys.exit(1)

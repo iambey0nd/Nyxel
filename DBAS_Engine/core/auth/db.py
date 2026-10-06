@@ -1,6 +1,6 @@
 """
-Database connection for DBAS's own application data (user accounts, roles,
-invites) — separate from everything else DBAS persists (scan reports,
+Database connection for Nyxel's own application data (user accounts, roles,
+invites) — separate from everything else Nyxel persists (scan reports,
 audit_log.jsonl, history_db.json), which stay file-based on purpose: those
 are per-scan artifacts meant to be read directly off disk, archived, or
 shipped to a client. User accounts are relational, shared, mutable state —

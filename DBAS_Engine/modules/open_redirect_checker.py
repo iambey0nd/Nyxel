@@ -1,5 +1,5 @@
 """
-Open Redirect Checker Module for DBAS.
+Open Redirect Checker Module for Nyxel.
 
 Tests URL parameters commonly used for redirects (e.g., ?redirect=, ?next=, ?url=)
 to determine if the application allows redirection to external, attacker-controlled domains.

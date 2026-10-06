@@ -34,7 +34,7 @@ LOCAL_VULN_DB = {
 # import()/reflection/framework auto-wiring all evade a static grep) --
 # see the anti-overclaim note on _check_reachability(). This exists purely
 # to help a reader prioritize; it never changes a finding's severity or
-# suppresses it, matching how every other DBAS module treats a lack of
+# suppresses it, matching how every other Nyxel module treats a lack of
 # evidence (report honestly, don't hide the finding).
 _SOURCE_EXTENSIONS = {
     "npm": (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue"),
@@ -103,7 +103,7 @@ class SCAScannerModule(BaseModule):
         CVSS_V3-scored finding to "Medium" regardless of actual severity.
         Computing the real score here means a Critical OSV finding is
         actually reported as Critical, not silently flattened to Medium --
-        the same "don't guess a score" standard applied to DBAS's own CVSS
+        the same "don't guess a score" standard applied to Nyxel's own CVSS
         scorer elsewhere in this codebase.
         """
         metrics = {}
@@ -144,7 +144,7 @@ class SCAScannerModule(BaseModule):
         return math.ceil(base * 10) / 10
 
     def _parse_osv_vuln(self, v: dict, package_name: str, ecosystem: str) -> Dict[str, Any]:
-        """Shared OSV vuln-object -> DBAS finding-dict parser, used by both
+        """Shared OSV vuln-object -> Nyxel finding-dict parser, used by both
         the single-query and batch query paths so they stay identical."""
         aliases = v.get("aliases", [])
         cve = aliases[0] if aliases else v.get("id", "CVE-Unknown")
@@ -923,7 +923,7 @@ class SCAScannerModule(BaseModule):
         # disk checkout. A server-extracted upload (server.py's
         # /api/scan/upload-codebase) IS the whole project already — there is
         # no legitimate "real root" above it, and walking up from there would
-        # read the DBAS server's own directory tree (e.g. its requirements.txt)
+        # read the Nyxel server's own directory tree (e.g. its requirements.txt)
         # and report it as the uploaded project's dependencies.
         parent = os.path.dirname(target_path) if not self.config.get("is_uploaded_codebase") else None
         for _ in range(self._PARENT_SEARCH_DEPTH):

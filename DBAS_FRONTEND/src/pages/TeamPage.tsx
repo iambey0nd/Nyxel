@@ -66,7 +66,7 @@ export function TeamPage() {
   }
 
   return (
-    <AppShell title="Team" subtitle="Manage who has access to DBAS and what they can do">
+    <AppShell title="Team" subtitle="Manage who has access to Nyxel and what they can do">
       <div className="space-y-5 pb-10">
         <Card>
           <CardHeader title="Invite Someone" action={<UserPlus className="size-4 text-text-muted" />} />
@@ -112,7 +112,7 @@ export function TeamPage() {
               </div>
             )}
             <p className="text-xs text-text-muted">
-              DBAS doesn't send email yet — copy this link and share it with your teammate directly.
+              Nyxel doesn't send email yet — copy this link and share it with your teammate directly.
             </p>
           </CardBody>
         </Card>

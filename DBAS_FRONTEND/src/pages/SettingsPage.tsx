@@ -99,7 +99,7 @@ function GithubCard() {
               </Button>
             </div>
             <p className="text-xs text-text-muted">
-              Disconnecting removes DBAS's record of this connection but doesn't revoke access — uninstall the
+              Disconnecting removes Nyxel's record of this connection but doesn't revoke access — uninstall the
               app from your GitHub account's Installed GitHub Apps settings to fully revoke it.
             </p>
           </>
@@ -109,7 +109,7 @@ function GithubCard() {
               Connect GitHub
             </Button>
             <p className="text-xs text-text-muted">
-              You'll pick exactly which repositories to share on GitHub's own installation screen — DBAS never
+              You'll pick exactly which repositories to share on GitHub's own installation screen — Nyxel never
               gets broad account access.
             </p>
           </>

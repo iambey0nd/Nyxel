@@ -299,7 +299,7 @@ export function CodeReviewScanPage() {
               <Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent-text" />
               <span>
                 A complete code review checks both the code you wrote and the dependencies you pulled in, so
-                DBAS runs the full static-analysis battery on every upload.
+                Nyxel runs the full static-analysis battery on every upload.
               </span>
             </div>
             {SAST_MODULE_GROUPS.map((group) => (

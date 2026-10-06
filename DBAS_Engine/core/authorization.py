@@ -1,7 +1,7 @@
 """
-Minimal engagement authorization & scope-enforcement layer for DBAS.
+Minimal engagement authorization & scope-enforcement layer for Nyxel.
 
-DBAS is an authorized VAPT tool: every real scan should be traceable to an
+Nyxel is an authorized VAPT tool: every real scan should be traceable to an
 explicit authorization for that specific target's scope. This module does
 NOT implement cryptographic signing/PKI (that's a separate, heavier project
 if it's ever actually needed) — it implements the two things that stop the
@@ -206,7 +206,7 @@ def make_domain_verified(authorized_by: str, hostname: str, method: str, verifie
     """
     For a target whose hostname has technical ownership proof on file (see
     core/domain_verification.py) rather than a free-text claim or a signed
-    file -- this is DBAS's strongest authorization mode, since it's the
+    file -- this is Nyxel's strongest authorization mode, since it's the
     only one that actually touches the target to confirm control of it.
     """
     return AuthorizationRecord(

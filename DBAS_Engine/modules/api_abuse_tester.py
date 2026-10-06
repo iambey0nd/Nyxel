@@ -8,7 +8,7 @@ import requests
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# Add parent to path for importing DBAS BaseModule
+# Add parent to path for importing Nyxel BaseModule
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 

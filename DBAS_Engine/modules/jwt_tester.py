@@ -1,5 +1,5 @@
 """
-JWT (JSON Web Token) Security Tester Module for DBAS.
+JWT (JSON Web Token) Security Tester Module for Nyxel.
 
 Requires an operator-supplied token to test — config["jwt_token"], or one
 auto-detected from config["session_cookie"] if it's JWT-shaped. There's no

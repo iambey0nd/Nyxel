@@ -2,9 +2,9 @@ Here's a **single, comprehensive prompt** you can paste into **Figma AI (Galileo
 
 ---
 
-# Figma AI Prompt — DBAS (Defense Bypass Assessment System)
+# Figma AI Prompt — Nyxel (AI-Augmented Vulnerability Assessment & Penetration Testing Platform)
 
-**Design a modern, enterprise-grade web application named "DBAS – Defense Bypass Assessment System". DBAS is a professional Defense Validation Platform that helps organizations evaluate the effectiveness of their web application security defenses through authorized, controlled attack simulations. The application is designed for penetration testers, security consultants, SOC analysts, DevSecOps engineers, red teams, and enterprise security teams. The platform performs credential stuffing simulations, bot detection evaluation, API abuse testing, web scraping simulations, distributed attack simulations, session security validation, fairness testing, breaking point analysis, proof-of-concept generation, remediation validation, and comprehensive reporting. The interface must communicate professionalism, technical depth, and operational reliability rather than a futuristic hacker aesthetic.**
+**Design a modern, enterprise-grade web application named "Nyxel – AI-Augmented Vulnerability Assessment & Penetration Testing Platform". Nyxel is a professional Defense Validation Platform that helps organizations evaluate the effectiveness of their web application security defenses through authorized, controlled attack simulations. The application is designed for penetration testers, security consultants, SOC analysts, DevSecOps engineers, red teams, and enterprise security teams. The platform performs credential stuffing simulations, bot detection evaluation, API abuse testing, web scraping simulations, distributed attack simulations, session security validation, fairness testing, breaking point analysis, proof-of-concept generation, remediation validation, and comprehensive reporting. The interface must communicate professionalism, technical depth, and operational reliability rather than a futuristic hacker aesthetic.**
 
 ---
 
@@ -326,7 +326,7 @@ Checkbox list
 
 Contains
 
-DBAS Logo
+Nyxel Logo
 
 Current Target URL
 
@@ -936,7 +936,7 @@ Assessment Completed
 
 Engine
 
-DBAS Core Engine v2.4
+Nyxel Core Engine v2.4
 
 Workers
 

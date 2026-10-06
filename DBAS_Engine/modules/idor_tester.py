@@ -1,5 +1,5 @@
 """
-IDOR (Insecure Direct Object Reference) Tester Module for DBAS.
+IDOR (Insecure Direct Object Reference) Tester Module for Nyxel.
 
 Tests API endpoints for authorization bypass by manipulating resource
 identifiers (numeric IDs, UUIDs) in URLs and request parameters.

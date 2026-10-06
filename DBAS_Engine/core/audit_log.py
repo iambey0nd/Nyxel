@@ -1,5 +1,5 @@
 """
-Append-only, hash-chained audit trail for DBAS scans.
+Append-only, hash-chained audit trail for Nyxel scans.
 
 Every scan writes a "scan_started" line and (on successful completion) a
 "scan_completed" line to <repo>/audit_log/audit.jsonl, correlated by
@@ -88,7 +88,7 @@ def _append(entry: dict):
         os.makedirs(_AUDIT_DIR, exist_ok=True)
         with _CHAIN_LOCK:
             # Cross-process exclusive lock for the read-prev_hash +
-            # write-entry critical section. Without this, two DBAS
+            # write-entry critical section. Without this, two Nyxel
             # processes scanning concurrently could both read the same
             # prev_hash and each append an entry chained from it,
             # silently corrupting the tamper-evident chain (and making

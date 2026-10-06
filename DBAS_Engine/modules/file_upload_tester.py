@@ -1,5 +1,5 @@
 """
-File Upload Vulnerability Tester Module for DBAS.
+File Upload Vulnerability Tester Module for Nyxel.
 
 Tests every discovered <form> with a file input for unrestricted file
 upload: does the application accept a dangerous file type, and — if it
@@ -47,10 +47,10 @@ from modules.base import BaseModule, discover_forms
 
 def _payload_bytes(canary: str, lang: str) -> bytes:
     markers = {
-        "php": f'<?php echo "DBAS_UPLOAD_{canary}"; ?>',
-        "jsp": f'<% out.println("DBAS_UPLOAD_{canary}"); %>',
-        "asp": f'<% Response.Write("DBAS_UPLOAD_{canary}") %>',
-        "aspx": f'<%@ Page Language="C#" %><% Response.Write("DBAS_UPLOAD_{canary}"); %>',
+        "php": f'<?php echo "NYXEL_UPLOAD_{canary}"; ?>',
+        "jsp": f'<% out.println("NYXEL_UPLOAD_{canary}"); %>',
+        "asp": f'<% Response.Write("NYXEL_UPLOAD_{canary}") %>',
+        "aspx": f'<%@ Page Language="C#" %><% Response.Write("NYXEL_UPLOAD_{canary}"); %>',
     }
     return markers[lang].encode()
 
@@ -206,7 +206,7 @@ class FileUploadTesterModule(BaseModule):
             resp = self.session.get(url, timeout=self.req_timeout, verify=False)
         except requests.RequestException:
             return None
-        if resp.status_code != 200 or f"DBAS_UPLOAD_{canary}" not in resp.text:
+        if resp.status_code != 200 or f"NYXEL_UPLOAD_{canary}" not in resp.text:
             return None
         # The payload is a literal echo of the canary string, so the
         # canary substring alone is identical whether the server actually
@@ -257,7 +257,7 @@ class FileUploadTesterModule(BaseModule):
         file_field, other_fields = form["file_field_name"], form["other_fields"]
 
         for filename, content, content_type, technique in _build_upload_variants(uuid.uuid4().hex[:10]):
-            canary = re.search(r"DBAS_UPLOAD_(\w+)", content.decode(errors="ignore"))
+            canary = re.search(r"NYXEL_UPLOAD_(\w+)", content.decode(errors="ignore"))
             canary = canary.group(1) if canary else ""
             php_marker = content.decode(errors="ignore")  # the literal source, for the "not executed" check
 

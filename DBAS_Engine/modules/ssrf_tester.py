@@ -1,5 +1,5 @@
 """
-SSRF (Server-Side Request Forgery) Tester Module for DBAS.
+SSRF (Server-Side Request Forgery) Tester Module for Nyxel.
 
 Tests URL-taking parameters and form fields — the classic "import from URL",
 "avatar from URL", "webhook", "fetch preview" style features — for server-side
@@ -29,8 +29,8 @@ actually support instead of dressing up a heuristic as a confirmed hit:
 
   3. OUT-OF-BAND (config["ssrf_callback_url"]): if the operator supplies a
      URL from a collaborator/callback service they control (Burp
-     Collaborator, interactsh, webhook.site, etc.), DBAS injects it and logs
-     that a probe was sent — DBAS has no way to check that external
+     Collaborator, interactsh, webhook.site, etc.), Nyxel injects it and logs
+     that a probe was sent — Nyxel has no way to check that external
      service's inbox itself, so this is reported as "sent, check your
      callback service," never as a confirmed or denied finding.
 """
@@ -326,7 +326,7 @@ class SSRFTesterModule(BaseModule):
 
     def _test_out_of_band(self, base_url, param_name, params):
         """Injects the operator-supplied callback URL and logs that a probe
-        was sent. DBAS cannot check the callback service's inbox itself."""
+        was sent. Nyxel cannot check the callback service's inbox itself."""
         if not self.callback_url:
             return []
         test_params = params.copy()
@@ -342,7 +342,7 @@ class SSRFTesterModule(BaseModule):
             "parameter": param_name,
             "payload": self.callback_url,
             "url": test_url,
-            "note": "Probe sent to the configured callback URL. DBAS cannot verify inbound hits on an "
+            "note": "Probe sent to the configured callback URL. Nyxel cannot verify inbound hits on an "
                     "external callback service — check it directly for a request from this scan.",
         }]
 

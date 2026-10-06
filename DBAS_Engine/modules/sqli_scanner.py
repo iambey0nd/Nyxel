@@ -1,6 +1,6 @@
 """
 
-SQL Injection Scanner Module for DBAS.
+SQL Injection Scanner Module for Nyxel.
 
 Tests URL parameters and form fields for SQL injection vulnerabilities
 using three detection techniques:

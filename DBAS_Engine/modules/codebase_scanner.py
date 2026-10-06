@@ -7,7 +7,7 @@ import re
 import hashlib
 from typing import Dict, Any, Optional
 
-# Add parent to path for importing DBAS BaseModule
+# Add parent to path for importing Nyxel BaseModule
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from modules.base import BaseModule
 
@@ -77,7 +77,7 @@ class CodebaseScannerModule(BaseModule):
         return "semgrep"
 
     def _map_rule_to_vulnerability(self, rule_id: str, cwe_id: Optional[str]) -> str:
-        """Map Semgrep rule IDs and CWEs to DBAS vulnerability categories."""
+        """Map Semgrep rule IDs and CWEs to Nyxel vulnerability categories."""
         if cwe_id:
             cwe_map = {
                 "CWE-798": "Hardcoded_Secret",
@@ -418,7 +418,7 @@ class CodebaseScannerModule(BaseModule):
                 scan_targets = list(modified_files) if incremental_mode else [target_path]
                 # --no-git-ignore: semgrep's default is to scan only files
                 # already tracked by git when the target sits inside a git
-                # repo. A target that's inside DBAS's own repo but was never
+                # repo. A target that's inside Nyxel's own repo but was never
                 # committed (e.g. a server-extracted upload under
                 # DBAS_Engine/uploads/, or any code the user hasn't git-added
                 # yet) would otherwise silently scan 0 files -- no error, no

@@ -1,8 +1,8 @@
 """
-Remediation Knowledge Base for DBAS.
+Remediation Knowledge Base for Nyxel.
 
 Provides structured remediation guidance for every vulnerability type
-DBAS can detect. Each entry includes a title, step-by-step fix
+Nyxel can detect. Each entry includes a title, step-by-step fix
 instructions, and external references (OWASP, CWE, NIST).
 
 Used by ReportManager to embed remediation in JSON and HTML reports.
@@ -759,7 +759,7 @@ REMEDIATION_DB = {
 
     "Container_App_Dependency_Vulnerability": {
         "title": "Update the Application Dependency, Not the OS Image",
-        "business_impact": "A vulnerable application dependency was found already baked into a container image layer -- the application inherits every publicly known vulnerability in that dependency version, and because it's part of the image rather than a manifest file DBAS's own Supply Chain scanner audits, it can silently drift out of sync with what the source repository actually declares.",
+        "business_impact": "A vulnerable application dependency was found already baked into a container image layer -- the application inherits every publicly known vulnerability in that dependency version, and because it's part of the image rather than a manifest file Nyxel's own Supply Chain scanner audits, it can silently drift out of sync with what the source repository actually declares.",
         "steps": [
             "Identify the vulnerable dependency, its ecosystem (npm/PyPI/Go/etc.), and installed version from the finding.",
             "Update it in the application's own dependency manifest (package.json/requirements.txt/go.mod) to a patched version, the same way a Supply Chain finding would be fixed.",
@@ -999,7 +999,7 @@ REMEDIATION_DB = {
 
     "Missing_Security_Header": {
         "title": "Add Standard Security Response Headers Site-Wide",
-        "business_impact": "Without these headers, the browser's built-in protections against clickjacking, MIME-sniffing attacks, and insecure transport downgrade are not activated, making other client-side attacks (including ones DBAS may not have separately detected) easier to carry out successfully.",
+        "business_impact": "Without these headers, the browser's built-in protections against clickjacking, MIME-sniffing attacks, and insecure transport downgrade are not activated, making other client-side attacks (including ones Nyxel may not have separately detected) easier to carry out successfully.",
         "steps": [
             "Set Strict-Transport-Security with a long max-age (and includeSubDomains/preload once verified safe) on every HTTPS response.",
             "Set a Content-Security-Policy appropriate to the application, starting in report-only mode to avoid breaking functionality before enforcing it.",
@@ -1099,7 +1099,7 @@ REMEDIATION_DB = {
         "business_impact": "A session-handling weakness gives an attacker a foothold into one account, and the object-level authorization gap then lets that single foothold be pivoted into access over every other user's data — turning a single-account compromise into a platform-wide breach.",
         "steps": [
             "Remediate the specific session-management weakness identified (regenerate session IDs on login for fixation, invalidate tokens on logout for replay, enforce idle/concurrent-session limits as applicable).",
-            "Independently add per-resource ownership checks to the endpoints the IDOR finding touched — this is the control that actually limits blast radius even if a session IS captured through some other means DBAS didn't test.",
+            "Independently add per-resource ownership checks to the endpoints the IDOR finding touched — this is the control that actually limits blast radius even if a session IS captured through some other means Nyxel didn't test.",
         ],
         "references": [
             "OWASP Session Management Cheat Sheet",

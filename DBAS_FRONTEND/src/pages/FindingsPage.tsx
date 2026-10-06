@@ -116,7 +116,7 @@ export function FindingsPage() {
                           'font-mono text-[11px]',
                           f.confidence >= 90 ? 'text-success' : f.confidence >= 72 ? 'text-high' : 'text-text-muted'
                         )}
-                        title="How confident DBAS is this finding is real, based on how it was detected"
+                        title="How confident Nyxel is this finding is real, based on how it was detected"
                       >
                         {f.confidence}% confidence
                       </p>

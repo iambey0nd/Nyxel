@@ -47,7 +47,7 @@ export function NewScanPage() {
   })
 
   // A public hostname (a real domain, not an IP/localhost/internal
-  // address) has technical ownership proof available and DBAS requires it
+  // address) has technical ownership proof available and Nyxel requires it
   // instead of a free-text claim — see DomainsPage and server.py's
   // /api/scan/start. This is UI-only routing between the two authorization
   // flows; the backend re-checks independently and can't be bypassed by
@@ -157,7 +157,7 @@ export function NewScanPage() {
             <div className="flex items-start gap-2 rounded-lg border border-accent/20 bg-accent-soft px-3 py-2.5 text-xs text-text-muted">
               <Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent-text" />
               <span>
-                A thorough pentest surfaces every class of exposure, so DBAS runs the full battery on every
+                A thorough pentest surfaces every class of exposure, so Nyxel runs the full battery on every
                 target. In intelligent mode a module is automatically skipped only when the target has no
                 surface for it (e.g. no forms means no SQL injection to test) — never by manual toggle.
               </span>

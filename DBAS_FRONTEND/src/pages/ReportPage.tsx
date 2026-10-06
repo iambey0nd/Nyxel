@@ -170,7 +170,7 @@ function FindingRow({ finding, scanId, index }: { finding: ReportFinding; scanId
               'font-mono text-[11px]',
               finding.confidence >= 90 ? 'text-success' : finding.confidence >= 72 ? 'text-high' : 'text-text-muted'
             )}
-            title="How confident DBAS is this finding is real, based on how it was detected"
+            title="How confident Nyxel is this finding is real, based on how it was detected"
           >
             {finding.confidence}% confidence
           </p>

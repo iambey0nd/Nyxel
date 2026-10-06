@@ -62,7 +62,7 @@ export function ContainersPage() {
             Launch Scan
           </Button>
           <p className="text-xs text-text-muted">
-            Requires <code className="font-mono">trivy</code> to be installed on the DBAS server. This audits what's
+            Requires <code className="font-mono">trivy</code> to be installed on the Nyxel server. This audits what's
             actually baked into the built image — OS-level packages (base image + Dockerfile RUN steps) and any
             application dependency trivy finds already frozen into a layer — distinct from Supply Chain, which
             audits dependency MANIFESTS (package.json, requirements.txt, go.mod) in uploaded source.

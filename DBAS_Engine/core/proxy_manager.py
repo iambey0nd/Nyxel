@@ -1,5 +1,5 @@
 """
-Proxy Rotation Manager for DBAS.
+Proxy Rotation Manager for Nyxel.
 
 Supports round-robin and random proxy selection from a list of
 HTTP and SOCKS5 proxies. Modules can request the next proxy via

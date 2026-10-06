@@ -38,7 +38,7 @@ export function LoginPage() {
           <div className="flex size-11 items-center justify-center rounded-xl bg-accent text-white shadow-sm">
             <ShieldCheck className="size-5.5" strokeWidth={2.5} />
           </div>
-          <p className="text-lg font-bold text-text">DBAS</p>
+          <p className="text-lg font-bold text-text">Nyxel</p>
           <p className="text-xs text-text-muted">Dynamic &amp; Static Analysis Security Suite</p>
         </div>
 

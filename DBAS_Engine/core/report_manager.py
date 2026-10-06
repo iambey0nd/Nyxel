@@ -80,7 +80,7 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DBAS Security Assessment Report</title>
+    <title>Nyxel Security Assessment Report</title>
     <style>
         :root {
             {% if metadata.custom_theme == 'light' %}
@@ -365,7 +365,7 @@ HTML_TEMPLATE = """
     <header>
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; width: 100%;">
             <div>
-                <h1>DBAS Security Audit Report</h1>
+                <h1>Nyxel Security Audit Report</h1>
                 <div class="subtitle">
                     <span>Target: <strong>{{ metadata.target }}</strong></span>
                     <span>Date: {{ metadata.timestamp }}</span>
@@ -442,7 +442,7 @@ HTML_TEMPLATE = """
                         <tr><td>Target URL</td><td>{{ metadata.target }}</td></tr>
                         <tr><td>Scan Date</td><td>{{ metadata.timestamp }}</td></tr>
                         <tr><td>Engine Version</td><td>{{ metadata.scan_metadata.engine_version | default('N/A') }}</td></tr>
-                        <tr><td>Operator</td><td>{{ metadata.scan_metadata.operator | default('DBAS Automated') }}</td></tr>
+                        <tr><td>Operator</td><td>{{ metadata.scan_metadata.operator | default('Nyxel Automated') }}</td></tr>
                         <tr><td>Scope</td><td>{{ metadata.scan_metadata.scope | default('Full Scan') }}</td></tr>
                         <tr><td>Duration</td><td>{{ metadata.scan_metadata.scan_duration_seconds }}s</td></tr>
                         {% if metadata.scan_metadata.modules_run %}
@@ -551,7 +551,7 @@ HTML_TEMPLATE = """
         </main>
     </div>
     <footer>
-        DBAS — Defense Bypass Assessment System · Engine v{{ metadata.scan_metadata.engine_version | default('1.0.0') }} · Report generated {{ metadata.timestamp }}
+        Nyxel — AI-Augmented Vulnerability Assessment & Penetration Testing Platform · Engine v{{ metadata.scan_metadata.engine_version | default('1.0.0') }} · Report generated {{ metadata.timestamp }}
     </footer>
 </body>
 </html>
@@ -756,7 +756,7 @@ class ReportManager:
             "info": counts["info"],
             "risk_rating": risk,
             "suppressed_findings": suppressed_count,
-            "summary_text": f"DBAS completed the security audit and identified {total} finding(s). "
+            "summary_text": f"Nyxel completed the security audit and identified {total} finding(s). "
             f"The maximum severity level detected is {risk}."
             + (f" {suppressed_count} additional finding(s) previously marked false-positive/accepted-risk "
                f"for this target were suppressed from this summary." if suppressed_count else "")
@@ -839,7 +839,7 @@ class ReportManager:
                 "scan_duration_seconds": metadata.get("scan_duration_seconds", 0),
                 "summary": exec_summary,
                 "findings": serialized_findings,
-                "operator": metadata.get("operator", "DBAS Automated"),
+                "operator": metadata.get("operator", "Nyxel Automated"),
                 "scope": metadata.get("scope", "Full Scan"),
                 "modules_run": metadata.get("modules_run", []),
                 "codebase_filename": metadata.get("codebase_filename"),
@@ -919,8 +919,8 @@ class ReportManager:
             # a minimal, safe (escaped) fallback template inline here.
             html_content = (
                 "<!DOCTYPE html><html><head><meta charset='UTF-8'>"
-                "<title>DBAS Security Assessment Report</title></head><body>"
-                "<h1>DBAS Security Assessment Report</h1>"
+                "<title>Nyxel Security Assessment Report</title></head><body>"
+                "<h1>Nyxel Security Assessment Report</h1>"
                 f"<p><strong>Target:</strong> {html.escape(str(target))}</p>"
                 "<p><em>jinja2 is not installed — showing raw report data.</em></p>"
                 f"<pre>{html.escape(json.dumps({'summary': exec_summary, 'results': all_results}, indent=2))}</pre>"
@@ -1059,7 +1059,7 @@ class ReportManager:
         meta_data = [
             [Paragraph("Target Organization:", style_meta_label), Paragraph(_pdf_safe(target), style_meta_val)],
             [Paragraph("Assessment Scope:", style_meta_label), Paragraph(_pdf_safe(metadata.get("scope", "Full Scan")), style_meta_val)],
-            [Paragraph("Reported By:", style_meta_label), Paragraph(_pdf_safe(metadata.get("operator", "DBAS Automated")), style_meta_val)],
+            [Paragraph("Reported By:", style_meta_label), Paragraph(_pdf_safe(metadata.get("operator", "Nyxel Automated")), style_meta_val)],
             [Paragraph("Date of Report:", style_meta_label), Paragraph(datetime.now().strftime("%B %d, %Y"), style_meta_val)],
             [Paragraph("Engine Version:", style_meta_label), Paragraph(_pdf_safe(metadata.get("engine_version", "v2.0.0")), style_meta_val)],
         ]
@@ -1089,7 +1089,7 @@ class ReportManager:
         story.append(Paragraph("1. Executive Summary", style_h1))
         story.append(Paragraph(
             f"This security assessment presents the findings identified across the target architecture: <b>{_pdf_safe(target)}</b>. "
-            f"The assessment was executed by the DBAS Engine in a secure, non-destructive audit sequence.",
+            f"The assessment was executed by the Nyxel Engine in a secure, non-destructive audit sequence.",
             style_body
         ))
         
@@ -1524,7 +1524,7 @@ class ReportManager:
         meta_data = [
             [Paragraph("Target Environment:", style_meta_label), Paragraph(_pdf_safe(target), style_meta_val)],
             [Paragraph("Scope of Testing:", style_meta_label), Paragraph(_pdf_safe(metadata.get("scope", "Full Scan")), style_meta_val)],
-            [Paragraph("Lead Operator:", style_meta_label), Paragraph(_pdf_safe(metadata.get("operator", "DBAS Automated")), style_meta_val)],
+            [Paragraph("Lead Operator:", style_meta_label), Paragraph(_pdf_safe(metadata.get("operator", "Nyxel Automated")), style_meta_val)],
             [Paragraph("Generation Date:", style_meta_label), Paragraph(datetime.now().strftime("%B %d, %Y"), style_meta_val)],
         ]
         t_meta = Table(meta_data, colWidths=[2.0*inch, 4.0*inch])
@@ -1545,7 +1545,7 @@ class ReportManager:
         # ─── 2. EXECUTIVE SUMMARY ───
         story.append(Paragraph("2. Executive Summary", style_h1))
         summary_text = (
-            f"During the security verification audit on target <b>{target}</b>, DBAS successfully reproduced "
+            f"During the security verification audit on target <b>{target}</b>, Nyxel successfully reproduced "
             f"and validated <b>{exec_summary['total_findings']}</b> vulnerability endpoints. This report contains "
             f"isolated step-by-step reproduction instructions and response evidence for each finding. "
             f"The overall security validation posture has been scored as <b>{exec_summary['risk_rating']}</b>."
@@ -1637,7 +1637,7 @@ class ReportManager:
             # tested. Describe the real target instead.
             scope_text = (
                 f"Verification testing was conducted against <b>{_pdf_safe(target)}</b> using dynamic "
-                f"request payloads issued by the DBAS scanning engine. Scope was limited to the "
+                f"request payloads issued by the Nyxel scanning engine. Scope was limited to the "
                 f"authorized target and modules selected for this assessment; testing did not extend "
                 f"beyond the finding's specific reproduction path."
             )
@@ -1664,10 +1664,10 @@ class ReportManager:
             # comparison, a crafted request, its recorded evidence) without
             # asserting a specific mechanism that may not apply.
             story.append(Paragraph("<b>Step 1: Initial State</b>", style_h2))
-            story.append(Paragraph("The target service is running and accessible. DBAS establishes a baseline request/response for this endpoint before sending any crafted test input, per this module's own baseline-differential detection logic.", style_body))
+            story.append(Paragraph("The target service is running and accessible. Nyxel establishes a baseline request/response for this endpoint before sending any crafted test input, per this module's own baseline-differential detection logic.", style_body))
 
             story.append(Paragraph("<b>Step 2: Testing Action</b>", style_h2))
-            story.append(Paragraph(f"DBAS triggers the <b>{_pdf_safe(mod_name)}</b> module, which sends the crafted request shown in the evidence below to the target endpoint.", style_body))
+            story.append(Paragraph(f"Nyxel triggers the <b>{_pdf_safe(mod_name)}</b> module, which sends the crafted request shown in the evidence below to the target endpoint.", style_body))
 
             story.append(Paragraph("<b>Step 3: Vulnerable Behavior</b>", style_h2))
             # BUG FIX: 'metric' is scan evidence and can contain the target's
@@ -1690,7 +1690,7 @@ class ReportManager:
             story.append(Spacer(1, 8))
 
             # BUG FIX: this block used to render a hardcoded, fabricated
-            # "GET {target} / Host: ... / User-Agent: DBAS Verification
+            # "GET {target} / Host: ... / User-Agent: Nyxel Verification
             # Client" request regardless of what was actually sent -- even
             # though the real request (method, URL, headers, cookies, body)
             # that produced this finding was already captured in
@@ -1721,7 +1721,7 @@ class ReportManager:
 
             # BUG FIX: same issue as Figure 2 -- this rendered a fabricated
             # "HTTP/1.1 200 OK" response block for every finding regardless
-            # of what the target actually returned. DBAS doesn't capture a
+            # of what the target actually returned. Nyxel doesn't capture a
             # full raw response object per finding, so rather than keep
             # fabricating one, show the real observed evidence string
             # (`metric`) that the module actually captured and used to
@@ -1882,7 +1882,7 @@ class ReportManager:
         style_tbl_code = ParagraphStyle('TCode', parent=styles['Normal'], fontName='Courier', fontSize=7.5, leading=9.5, textColor=colors.HexColor('#0f172a'))
 
         # Header / Title
-        story.append(Paragraph("DBAS REMEDIATION ROADMAP & ACTION PLAN", style_title))
+        story.append(Paragraph("NYXEL REMEDIATION ROADMAP & ACTION PLAN", style_title))
         story.append(Paragraph(f"<b>Target Application:</b> {_pdf_safe(target)} &nbsp;|&nbsp; <b>Scan Date:</b> {timestamp}", style_body))
         story.append(Spacer(1, 10))
 
@@ -2011,7 +2011,7 @@ class ReportManager:
 
             # Running Footer
             page_num = canvas.getPageNumber()
-            canvas.drawString(54, 36, "CONFIDENTIAL — DBAS REMEDIATION ROADMAP")
+            canvas.drawString(54, 36, "CONFIDENTIAL — NYXEL REMEDIATION ROADMAP")
             canvas.drawRightString(8.5 * 72 - 54, 36, f"Page {page_num}")
             canvas.setStrokeColor(colors.HexColor('#cbd5e1'))
             canvas.setLineWidth(0.5)

@@ -1,5 +1,5 @@
 """
-LDAP Injection Tester Module for DBAS.
+LDAP Injection Tester Module for Nyxel.
 
 Tests URL parameters and form fields for LDAP injection — unsanitized input
 reaching an LDAP filter (e.g. a directory-backed login or search feature

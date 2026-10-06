@@ -65,9 +65,9 @@ _MODULE_TAGS: Dict[str, List[str]] = {
 }
 
 
-class DBASEngine:
+class NyxelEngine:
     """
-    Main Orchestrator Engine for DBAS.
+    Main Orchestrator Engine for Nyxel.
     Runs requested modules, gathers results, and passes them to PoC Generator & Report Manager.
     """
     def __init__(self, target: str, config: Dict[str, Any] = None):
@@ -362,7 +362,7 @@ class DBASEngine:
         _modules_requested = [_class_to_display_name(m.__class__.__name__) for m in self.modules_to_run]
         _scan_id = log_scan_started(
             target=self.target,
-            operator=self.config.get("operator", "DBAS Automated"),
+            operator=self.config.get("operator", "Nyxel Automated"),
             authorization=self.config.get("authorization"),
             modules_requested=_modules_requested,
         )
@@ -526,7 +526,7 @@ class DBASEngine:
                 pass
 
         print("==================================================")
-        print(f"[*] DBAS Engine Initialization against: {self.target}")
+        print(f"[*] Nyxel Engine Initialization against: {self.target}")
         mode_label = "Intelligent (Recon-Driven)" if intelligent_mode else "Brute-Force (All Modules)"
         print(f"[*] Scan Mode : {mode_label}")
         print("==================================================")
@@ -783,7 +783,7 @@ class DBASEngine:
             "engine_version":        "1.0.0",
             "scan_mode":             "intelligent" if intelligent_mode else "brute-force",
             "scan_duration_seconds": duration,
-            "operator":              self.config.get("operator", "DBAS Automated"),
+            "operator":              self.config.get("operator", "Nyxel Automated"),
             "scope":                 self.config.get("scope", "Full Scan"),
             "modules_run":           list(all_results.keys()),
             "modules_skipped":       [{"module": n, "reason": r} for n, r in skipped_log],
@@ -848,7 +848,7 @@ class DBASEngine:
             finding_counts=_finding_counts,
         )
 
-        print(f"[✓] DBAS Audit Complete.")
+        print(f"[✓] Nyxel Audit Complete.")
         print(f"    JSON Report:        {json_path}")
         print(f"    PDF Report:         {pdf_path}")
         print(f"    PoC Report:         {poc_pdf_path}")

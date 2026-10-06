@@ -1,5 +1,5 @@
 """
-Password hashing and JWT session tokens for DBAS's user auth.
+Password hashing and JWT session tokens for Nyxel's user auth.
 
 JWT signing key: DBAS_JWT_SECRET env var if set (required for any real
 multi-instance/production deployment — every instance must share the same
@@ -57,7 +57,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:
         return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
     except (ValueError, TypeError):
-        # Malformed hash (shouldn't happen for anything DBAS itself wrote) —
+        # Malformed hash (shouldn't happen for anything Nyxel itself wrote) —
         # fail closed, not with a 500.
         return False
 

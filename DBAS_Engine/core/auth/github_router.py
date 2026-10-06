@@ -71,7 +71,7 @@ def github_callback(
     The GitHub App's Setup URL -- a real browser navigation GitHub
     redirects the user's browser to after they finish the install/update
     flow, carrying installation_id and setup_action (install/update) as
-    query params. The DBAS session cookie is still attached automatically
+    query params. The Nyxel session cookie is still attached automatically
     since this is a same-origin request, which is why get_current_user
     works here with no extra wiring.
     """
@@ -87,7 +87,7 @@ def github_callback(
     # setup_action=install always carries state (we set it building the
     # install URL); setup_action=update (the user re-opened GitHub's own
     # "configure installation" page and changed repo access, unprompted by
-    # DBAS) has no DBAS-issued state to check against, since that flow
+    # Nyxel) has no Nyxel-issued state to check against, since that flow
     # didn't start from our install-url click. Only enforce state when we
     # actually expect it.
     if setup_action == "install" and (not expected_state or state != expected_state):
@@ -118,7 +118,7 @@ def github_callback(
 
 @router.delete("/api/integrations/github")
 def github_disconnect(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Removes DBAS's own record of the connection. Does NOT uninstall the
+    """Removes Nyxel's own record of the connection. Does NOT uninstall the
     GitHub App itself -- that's a separate action the user takes on
     GitHub's side (Settings -> Applications -> Installed GitHub Apps) if
     they want to fully revoke repo access, which the Settings UI tells
@@ -127,7 +127,7 @@ def github_disconnect(user: User = Depends(get_current_user), db: Session = Depe
     if conn:
         db.delete(conn)
         db.commit()
-    return {"message": "GitHub connection removed from DBAS. To fully revoke repository access, "
+    return {"message": "GitHub connection removed from Nyxel. To fully revoke repository access, "
                         "uninstall the app from your GitHub account's Installed GitHub Apps settings."}
 
 

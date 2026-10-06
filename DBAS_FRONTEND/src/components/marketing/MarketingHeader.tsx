@@ -20,7 +20,7 @@ export function MarketingHeader() {
         <div className="flex size-7 items-center justify-center rounded-md bg-accent text-white">
           <ShieldCheck className="size-4" strokeWidth={2.5} />
         </div>
-        <span className="text-base font-bold text-text">DBAS</span>
+        <span className="text-base font-bold text-text">Nyxel</span>
       </Link>
 
       <nav className="hidden items-center gap-8 text-sm md:flex">

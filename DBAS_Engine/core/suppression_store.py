@@ -1,5 +1,5 @@
 """
-False-Positive Triage Store for DBAS.
+False-Positive Triage Store for Nyxel.
 
 Lets an operator mark a specific finding (by its stable fingerprint) as a
 false positive or an accepted risk, and have that suppression persist
@@ -16,7 +16,7 @@ integrations); a suppression list is scan data, keyed by target, so it
 follows that same existing convention rather than introducing a DB table
 against it. Unlike the SAST triage file (which lives inside the scanned
 CODEBASE directory, since that always exists for a filesystem target),
-this store has to live in DBAS's own reports/ directory, because a DAST
+this store has to live in Nyxel's own reports/ directory, because a DAST
 target is a bare URL with nowhere on disk to write a sidecar file at all.
 
 Fingerprint granularity deliberately matches report_manager.py's own

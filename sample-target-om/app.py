@@ -8,7 +8,7 @@ from flask_limiter.util import get_remote_address
 from config import security_config
 
 app = Flask(__name__)
-app.secret_key = "dbas_test_target_secret_key_super_secure"
+app.secret_key = "nyxel_test_target_secret_key_super_secure"
 
 # Rate Limiter setup
 limiter = Limiter(
@@ -24,7 +24,7 @@ def init_db():
     cursor = conn.cursor()
     cursor.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, secret_key TEXT)")
     cursor.executemany("INSERT INTO users VALUES (?, ?, ?, ?)", [
-        (1, "admin", "administrator", "FLAG{dbas_sqli_bypass_successful}"),
+        (1, "admin", "administrator", "FLAG{nyxel_sqli_bypass_successful}"),
         (2, "alice", "user", "secret_alice_123"),
         (3, "bob", "user", "secret_bob_456")
     ])
@@ -51,7 +51,7 @@ def update_global_config():
     return jsonify({"status": "success"})
 
 
-# --- TEST ENDPOINTS MAPPED TO DBAS MODULES ---
+# --- TEST ENDPOINTS MAPPED TO NYXEL MODULES ---
 
 # 1. SQL Injection Endpoint
 @app.route("/test/sqli", methods=["GET", "POST"])
@@ -312,7 +312,7 @@ def test_bot_check():
 
 if __name__ == "__main__":
     print("=========================================================")
-    print("[+] DBAS Test Target App running on http://127.0.0.1:5000")
+    print("[+] Nyxel Test Target App running on http://127.0.0.1:5000")
     print("[+] Admin Dashboard accessible at http://127.0.0.1:5000/admin")
     print("=========================================================")
     app.run(host="127.0.0.1", port=5000, debug=False)

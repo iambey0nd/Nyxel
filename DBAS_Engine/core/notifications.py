@@ -29,7 +29,7 @@ def _slack_payload(target: str, scan_id: str, summary: dict, dashboard_url: str)
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"{emoji} *DBAS scan complete* — `{target}`\n"
+                    "text": f"{emoji} *Nyxel scan complete* — `{target}`\n"
                             f"Risk: *{risk}* · {total} finding(s) ({counts_line})",
                 },
             },

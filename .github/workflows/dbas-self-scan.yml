@@ -1,9 +1,9 @@
-name: DBAS Code Review
+name: Nyxel Code Review
 
-# DBAS scanning itself: this repo's own CI runs DBAS_Engine's SAST/SCA
+# Nyxel scanning itself: this repo's own CI runs DBAS_Engine's SAST/SCA
 # modules against DBAS_Engine's own source on every push and PR, and fails
 # the build if a Critical finding shows up. This is a real, working example
-# of dropping DBAS into a CI pipeline — not a hypothetical template.
+# of dropping Nyxel into a CI pipeline — not a hypothetical template.
 on:
   push:
     branches: [main]
@@ -24,10 +24,10 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install DBAS dependencies
+      - name: Install Nyxel dependencies
         run: pip install -r requirements.txt
 
-      - name: Run DBAS Code Review (SAST + SCA)
+      - name: Run Nyxel Code Review (SAST + SCA)
         working-directory: DBAS_Engine
         run: |
           python cli.py \
@@ -42,6 +42,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dbas-code-review-reports
+          name: nyxel-code-review-reports
           path: DBAS_Engine/reports/dbas_*report*
           retention-days: 30

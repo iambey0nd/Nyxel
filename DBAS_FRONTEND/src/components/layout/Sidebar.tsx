@@ -85,7 +85,7 @@ export function Sidebar() {
         <div className="flex size-6 items-center justify-center rounded-md bg-accent text-white">
           <ShieldCheck className="size-3.5" strokeWidth={2.5} />
         </div>
-        <p className="text-sm font-semibold leading-tight text-text">DBAS</p>
+        <p className="text-sm font-semibold leading-tight text-text">Nyxel</p>
       </div>
 
       <nav className="flex-1 space-y-3 overflow-y-auto px-2 pt-2 pb-3">

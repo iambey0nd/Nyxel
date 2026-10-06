@@ -1,11 +1,11 @@
-# DBAS Frontend
+# Nyxel Frontend
 
-React + Vite + Tailwind CSS v4 dashboard for the DBAS security scanning platform.
+React + Vite + Tailwind CSS v4 dashboard for the Nyxel security scanning platform.
 
 ## Development Server
 
 Run `npm run dev` to start the Vite dev server on `$PORT` (default 8443). It proxies
-`/api/*` requests to the DBAS backend at `http://127.0.0.1:8000` (see `vite.config.ts`) —
+`/api/*` requests to the Nyxel backend at `http://127.0.0.1:8000` (see `vite.config.ts`) —
 start `python DBAS_Engine/server.py` separately for API calls to work.
 
 ## Project Structure
@@ -13,7 +13,7 @@ start `python DBAS_Engine/server.py` separately for API calls to work.
 - `src/main.tsx` — React entrypoint, mounts `<App />` with the router and query client providers.
 - `src/App.tsx` — Route definitions.
 - `src/index.css` — Design tokens (CSS custom properties) and Tailwind v4 import.
-- `src/lib/api.ts` — Typed API client for every DBAS backend endpoint.
+- `src/lib/api.ts` — Typed API client for every Nyxel backend endpoint.
 - `src/lib/types.ts` — TypeScript types matching the backend's actual response shapes.
 - `src/components/ui/` — Design system primitives (Button, Card, Badge, Table, etc.).
 - `src/components/layout/` — App shell (sidebar + topbar).

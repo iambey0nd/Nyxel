@@ -1,5 +1,5 @@
 """
-GitHub App integration: install DBAS onto specific repos, list them,
+GitHub App integration: install Nyxel onto specific repos, list them,
 import one as a Code Review (SAST) scan target, and (PR Reviews) run an
 automated scan on every push to a pull request and post the result as a
 PR comment.
@@ -9,7 +9,7 @@ core/auth/models.py's GithubConnection docstring for why: an OAuth App's
 "repo" scope is all-or-nothing across the whole account, with no way for
 the user to hand over just the one repo they actually want scanned. A
 GitHub App installation is scoped by GitHub itself to exactly the repos
-selected at install time, enforced at the API level, not by DBAS's own
+selected at install time, enforced at the API level, not by Nyxel's own
 restraint.
 
 Requires a GitHub App the operator registers themselves (GitHub App
@@ -27,7 +27,7 @@ Register one at https://github.com/settings/apps/new:
                  public URL here instead. Generate a random secret
                  (`openssl rand -hex 32`), paste it into "Webhook secret",
                  and set the SAME value as GITHUB_WEBHOOK_SECRET below --
-                 this is what lets DBAS verify a delivery actually came
+                 this is what lets Nyxel verify a delivery actually came
                  from GitHub. Skip this whole Webhook section entirely if
                  you only want repo-import (Code Review) and don't need
                  PR Reviews -- everything else in this file works fine
@@ -73,7 +73,7 @@ user's own browser back to it, GitHub's servers never need to reach us.
 The webhook is different -- GitHub's servers must be able to reach the
 Webhook URL directly, which a plain localhost address never satisfies
 from the outside (see the tunnel note above). Every other server-to-server
-call DBAS itself makes TO GitHub (minting an installation token, listing
+call Nyxel itself makes TO GitHub (minting an installation token, listing
 repos, downloading a tarball, posting a PR comment) only needs outbound
 internet access, same as before.
 """
@@ -143,7 +143,7 @@ def build_install_url(state: str) -> str:
 # ── App-level authentication (JWT) ──────────────────────────────────────────
 
 def _generate_app_jwt() -> str:
-    """A JWT DBAS mints itself (signed with the App's own private key,
+    """A JWT Nyxel mints itself (signed with the App's own private key,
     never sent to or issued by GitHub) that authenticates as the App
     itself -- used only to mint installation access tokens below, never
     for any other API call."""

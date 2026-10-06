@@ -1,5 +1,5 @@
 """
-Remediation Validator Module for DBAS.
+Remediation Validator Module for Nyxel.
 
 Retests findings captured in a PRIOR scan's JSON report against the (hopefully
 now-fixed) live target, and classifies each as Fixed / Still Vulnerable /
@@ -55,7 +55,7 @@ class RemediationValidatorModule(BaseModule):
         super().__init__(target, config)
         self.report_path = config.get("remediation_check_report", "")
         self.session = requests.Session()
-        self.session.headers.update({"User-Agent": "DBAS-RemediationValidator/1.0"})
+        self.session.headers.update({"User-Agent": "Nyxel-RemediationValidator/1.0"})
 
     def _load_prior_findings(self):
         if not self.report_path:

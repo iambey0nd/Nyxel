@@ -1,6 +1,6 @@
 version: '3.8'
 
-# DBAS's OWN application database (user accounts, roles, sessions) — not to
+# Nyxel's OWN application database (user accounts, roles, sessions) — not to
 # be confused with target_deployment/docker-compose.yml, which stands up
 # deliberately vulnerable SCAN TARGETS. This is infrastructure for the app
 # itself.

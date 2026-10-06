@@ -1,5 +1,5 @@
 """
-Weak Randomness Tester Module for DBAS.
+Weak Randomness Tester Module for Nyxel.
 
 Unlike every other injection-style scanner in this codebase, weak-randomness
 testing isn't about sending a malicious payload and reading a response back
@@ -201,7 +201,7 @@ class WeakRandomnessTesterModule(BaseModule):
         DVWA's own Weak Session IDs page gets redirected to login and
         never reaches the real vulnerable code path at all."""
         s = requests.Session()
-        s.headers.update({"User-Agent": "Mozilla/5.0 (DBAS Weak Randomness Tester)"})
+        s.headers.update({"User-Agent": "Mozilla/5.0 (Nyxel Weak Randomness Tester)"})
         cookie_str = self.config.get("session_cookie", "")
         if cookie_str:
             cookies = {}

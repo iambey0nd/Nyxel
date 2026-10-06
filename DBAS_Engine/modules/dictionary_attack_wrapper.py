@@ -9,7 +9,7 @@ from modules.dictionary_attack import PasswordTester
 
 class DictionaryAttackWrapperModule(BaseModule):
     """
-    Wrapper for the DictionaryAttack script to make it compatible with DBAS Engine.
+    Wrapper for the DictionaryAttack script to make it compatible with Nyxel Engine.
     """
     def __init__(self, target: str, config: dict):
         super().__init__(target, config)

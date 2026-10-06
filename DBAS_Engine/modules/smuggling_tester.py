@@ -1,9 +1,9 @@
 """
-HTTP Request Smuggling Tester Module for DBAS.
+HTTP Request Smuggling Tester Module for Nyxel.
 
 Tests whether the target's HTTP parser resolves conflicting Content-Length
 (CL) and Transfer-Encoding (TE) framing the same way at every hop — the
-root cause of request smuggling. This is the one check in DBAS that can't
+root cause of request smuggling. This is the one check in Nyxel that can't
 go through `requests`/`urllib3` at all: both libraries either normalize
 away or outright refuse to send a request with both headers present in a
 deliberately conflicting way, which is exactly the byte sequence this needs
@@ -28,7 +28,7 @@ SAFETY / SCOPE, stated honestly up front:
   attempt.
 
   Smuggling is a property of how a request gets PARSED, not of any
-  particular page's content — so unlike DBAS's other DAST modules, this one
+  particular page's content — so unlike Nyxel's other DAST modules, this one
   tests the target's host:port ONCE, not once per crawled page. Testing
   every discovered URL would multiply a 10s-bounded socket timeout across
   dozens of pages for a check whose answer doesn't vary by page.

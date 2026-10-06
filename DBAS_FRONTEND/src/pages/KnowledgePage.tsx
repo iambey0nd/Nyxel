@@ -34,7 +34,7 @@ export function KnowledgePage() {
   }
 
   return (
-    <AppShell title="Knowledge Base" subtitle="Every vulnerability class DBAS detects, with impact and remediation">
+    <AppShell title="Knowledge Base" subtitle="Every vulnerability class Nyxel detects, with impact and remediation">
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
         <Input placeholder="Search by name or CWE…" value={query} onChange={(e) => setQuery(e.target.value)} className="sm:max-w-xs" />
         <div className="flex flex-wrap items-center gap-2">

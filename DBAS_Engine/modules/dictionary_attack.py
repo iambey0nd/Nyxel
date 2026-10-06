@@ -541,7 +541,7 @@ class PasswordTester:
         filename = os.path.join(reports_dir, f"dictionary_attack_report_{timestamp}.txt")
 
         # Not redacting the discovered password here -- consistent with the
-        # rest of DBAS's reporting (the JSON/PDF PoC reports also retain the
+        # rest of Nyxel's reporting (the JSON/PDF PoC reports also retain the
         # real payload for every module, by design: a PoC needs the actual
         # reproducible value). What genuinely needs hardening is that this
         # file, unlike those, was left world/group-readable on disk with no

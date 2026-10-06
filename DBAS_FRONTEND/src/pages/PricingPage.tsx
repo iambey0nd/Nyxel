@@ -66,7 +66,7 @@ export function PricingPage() {
                 variant={plan.highlighted ? 'primary' : 'secondary'}
                 onClick={() =>
                   plan.cta.kind === 'mailto'
-                    ? (window.location.href = `mailto:${SALES_EMAIL}?subject=DBAS Enterprise`)
+                    ? (window.location.href = `mailto:${SALES_EMAIL}?subject=Nyxel Enterprise`)
                     : navigate(user ? '/dashboard' : '/login')
                 }
               >

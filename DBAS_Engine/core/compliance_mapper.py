@@ -1,22 +1,22 @@
 """
-Compliance Framework Crosswalk for DBAS.
+Compliance Framework Crosswalk for Nyxel.
 
-Maps each CWE DBAS can actually detect to the specific controls/requirements
+Maps each CWE Nyxel can actually detect to the specific controls/requirements
 in the frameworks clients most commonly need audit evidence against: OWASP
 Top 10 (2021), PCI-DSS v4.0, SOC 2 (Trust Services Criteria), ISO/IEC
 27001:2022 Annex A, and NIST SP 800-53 Rev 5.
 
-Scoped deliberately to the CWEs DBAS's own CVSS_DATABASE actually uses
+Scoped deliberately to the CWEs Nyxel's own CVSS_DATABASE actually uses
 (core/cvss_scorer.py) rather than attempting a generic, exhaustive
 CWE-to-everything crosswalk — the value here is "here is compliance
 evidence for what this scan actually tested," not a copy of a public
-mapping table DBAS can't back up with real findings.
+mapping table Nyxel can't back up with real findings.
 
-This is presentation/reporting data, not a certification: passing DBAS's
+This is presentation/reporting data, not a certification: passing Nyxel's
 scan against these controls is evidence that contributes to an audit, not
 a substitute for a certified assessor's sign-off. Framed that way
 deliberately in how it's surfaced in reports (see report_manager.py's
-compliance section), since overstating "DBAS certifies you as PCI
+compliance section), since overstating "Nyxel certifies you as PCI
 compliant" would be the kind of claim that gets a vendor's report
 challenged by a client's actual auditor.
 """
@@ -252,7 +252,7 @@ def summarize_compliance_coverage(flat_findings: list) -> dict:
         }
 
     This is the "what did this scan actually test against your compliance
-    obligations" view — built strictly from findings DBAS produced this
+    obligations" view — built strictly from findings Nyxel produced this
     run, not a static claim of blanket coverage.
     """
     frameworks: dict = {}

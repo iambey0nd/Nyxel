@@ -1,4 +1,4 @@
-# DBAS Operations Runbook
+# Nyxel Operations Runbook
 
 Practical day-2 operations for whoever is running this service — not a
 feature overview (see `README.md` for that) and not a design rationale doc
@@ -126,7 +126,7 @@ without blocking. If a scan is still stuck after that fix, check:
 **A scan fails immediately with a 403 about "not a verified domain."**
 Expected behavior, not a bug — public-hostname DAST targets require a
 verified `Domain` row (DNS TXT record, `.well-known` file, or meta tag)
-before DBAS will scan them. Register and verify the domain first via
+before Nyxel will scan them. Register and verify the domain first via
 `POST /api/domains` / `POST /api/domains/{id}/verify`.
 
 **A `viewer`-role user gets 403 trying to start/stop a scan or suppress a

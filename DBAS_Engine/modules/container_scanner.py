@@ -32,7 +32,7 @@ class ContainerScannerModule(BaseModule):
 
     self.target is an image reference (e.g. "nginx:1.25-alpine",
     "myregistry.io/myapp:latest"), not a URL or filesystem path -- unlike
-    every other DBAS module. trivy pulls the image itself (from a registry,
+    every other Nyxel module. trivy pulls the image itself (from a registry,
     or the local Docker/Podman daemon if the ref matches something already
     pulled there); no separate download/extraction step is needed here.
 

@@ -1,5 +1,5 @@
 """
-CORS Misconfiguration Checker Module for DBAS.
+CORS Misconfiguration Checker Module for Nyxel.
 
 Tests the target's CORS (Cross-Origin Resource Sharing) response headers by
 sending requests with a series of crafted `Origin` headers and inspecting

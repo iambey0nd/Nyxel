@@ -6,14 +6,14 @@ import requests
 
 class LLMValidator:
     """
-    Independent second opinion on a DBAS finding, using an LLM to review the
+    Independent second opinion on a Nyxel finding, using an LLM to review the
     exact evidence (the request that was sent and the signal the detecting
     module recorded) the same way a human reviewer hand-verifies a finding
     before trusting it -- but automated. Modeled on the practice used
     throughout this codebase: never report a signal without checking it
     against raw evidence first.
 
-    This does not replace DBAS's own baseline-differential detection logic --
+    This does not replace Nyxel's own baseline-differential detection logic --
     it runs strictly after a module has already decided something is worth
     reporting, and can only downgrade confidence in that decision (mark it
     UNCERTAIN/FALSE_POSITIVE) or corroborate it (CONFIRMED); it never
@@ -37,7 +37,7 @@ class LLMValidator:
 
     SYSTEM_PROMPT = (
         "You are a senior penetration tester performing quality review on findings "
-        "produced by an automated scanner (DBAS). For each finding you are given: "
+        "produced by an automated scanner (Nyxel). For each finding you are given: "
         "the vulnerability class, the reported severity, the specific evidence/metric "
         "the scanner recorded, and the exact request that was sent to produce that "
         "evidence (for a SAST-style finding this is a file location and code snippet "
@@ -188,7 +188,7 @@ class LLMValidator:
         a failed call (bad key, network issue, rate limit, model unavailable,
         malformed model output) degrades to an "UNVALIDATED" verdict so a
         broken LLM call can't take down report generation for the whole scan,
-        matching the fail-open-and-say-why discipline used elsewhere in DBAS
+        matching the fail-open-and-say-why discipline used elsewhere in Nyxel
         (e.g. Fairness Tester/Session Auditor skipping when there's no login
         form instead of erroring out).
         """
