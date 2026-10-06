@@ -43,16 +43,11 @@ DBAS_FRONTEND_old/
 target_deployment/
 
 # Secrets and credential-shaped files — never commit these, anywhere in the
-# tree. attack-engine/config/secret.key was previously committed to git
-# unignored (see history-cleanup notes) despite being a real, live
-# encryption key.
+# tree. A real, live encryption key was previously committed to git
+# unignored this way (see history-cleanup notes).
 *.key
 *.pem
 secret.key
-attack-engine/config/secret.key
-attack-engine/config/credentials.txt
-attack-engine/config/proxies.txt
-attack-engine/config/stolen_sessions.json
 
 # DBAS_Engine's own credential wordlist -- the tracked file is
 # credential_dump.txt.example (a generic, non-sensitive default). Anyone who
@@ -60,8 +55,6 @@ attack-engine/config/stolen_sessions.json
 # have that data committed -- this ignores the real filename, not the
 # .example template.
 DBAS_Engine/config/credential_dump.txt
-attack-engine/logs/
-attack-engine/debug/
 .dbas_sast_state.json
 DBAS_Engine/uploads/
 

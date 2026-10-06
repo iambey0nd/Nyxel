@@ -36,8 +36,8 @@ Nyxel is a unified, enterprise-grade Application Security Testing (AST) platform
 Clone the repository and run the setup scripts:
 ```bash
 # Create virtual environment
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
@@ -62,7 +62,7 @@ You can easily launch the web-based administrative console using the automated s
 ```bash
 ./run_nyxel.sh
 ```
-*(Automatically builds the frontend, starts the backend, and opens `http://localhost:8000`)*
+*(Starts the backend on `http://127.0.0.1:8000` and the dashboard on `http://localhost:8443` — open the dashboard URL in your browser)*
 
 **Alternatively, for manual development mode:**
 
