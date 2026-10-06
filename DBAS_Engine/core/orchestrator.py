@@ -150,26 +150,46 @@ class DBASEngine:
                   f"— using that instead of the {timeout}s default.")
         print(f"[*] Starting module: {display}")
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            # Run inside a copy of the current context so contextvars set by
-            # the caller (e.g. server.py's current_scan_id, used to route
-            # concurrent scans' log output correctly) survive the hop into
-            # this worker thread. A bare pool.submit(module.run) would start
-            # the thread with a fresh, empty context instead.
-            ctx = contextvars.copy_context()
-            future = pool.submit(ctx.run, module.run)
-            try:
-                result = await loop.run_in_executor(
-                    None, lambda: future.result(timeout=effective_timeout)
-                )
-            except concurrent.futures.TimeoutError:
-                future.cancel()
-                print(f"[!] Module {display} timed out after {effective_timeout}s. Storing partial results.")
-                partial = getattr(module, 'results', {})
-                result = {"error": f"Module timed out after {effective_timeout}s", "partial_results": partial}
-            except Exception as e:
-                print(f"[!] Module {display} raised an exception: {e}")
-                result = {"error": str(e)}
+        # Deliberately NOT a `with` block: ThreadPoolExecutor's __exit__
+        # calls shutdown(wait=True), which blocks until the submitted
+        # future actually finishes -- including a future that already
+        # "timed out" below. future.cancel() is a no-op once a thread has
+        # actually started (Python threads can't be forcibly killed), so a
+        # module that genuinely HANGS (as opposed to raising or just being
+        # slow) would make the `with` block's __exit__ stall the entire
+        # asyncio event loop -- and every other concurrently-staggered
+        # module sharing it -- until that hung thread finishes, if ever.
+        # Confirmed bug: the timeout branch's own "storing partial
+        # results, continuing" log message was a lie in exactly this case.
+        # shutdown(wait=False) in every branch below lets a hung module's
+        # orphaned thread keep running unjoined in the background instead,
+        # at the cost of leaking one thread for the rare case a module
+        # truly never returns -- the same tradeoff killing it outright
+        # would need a process pool to fix properly, a much bigger change
+        # than this bug warrants.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        # Run inside a copy of the current context so contextvars set by
+        # the caller (e.g. server.py's current_scan_id, used to route
+        # concurrent scans' log output correctly) survive the hop into
+        # this worker thread. A bare pool.submit(module.run) would start
+        # the thread with a fresh, empty context instead.
+        ctx = contextvars.copy_context()
+        future = pool.submit(ctx.run, module.run)
+        try:
+            result = await loop.run_in_executor(
+                None, lambda: future.result(timeout=effective_timeout)
+            )
+            pool.shutdown(wait=False)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            print(f"[!] Module {display} timed out after {effective_timeout}s. Storing partial results.")
+            partial = getattr(module, 'results', {})
+            result = {"error": f"Module timed out after {effective_timeout}s", "partial_results": partial}
+            pool.shutdown(wait=False)
+        except Exception as e:
+            print(f"[!] Module {display} raised an exception: {e}")
+            result = {"error": str(e)}
+            pool.shutdown(wait=False)
 
         print(f"[+] Completed module: {display}")
         return display, result, module.poc_events

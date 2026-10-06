@@ -55,6 +55,9 @@ from datetime import datetime
 from core.poc_generator import POCGenerator
 from core.report_manager import ReportManager
 from core.suppression_store import add_suppression, remove_suppression, compute_fingerprint, _STORE_PATH as _SUPPRESSION_STORE_PATH
+from core.orchestrator import DBASEngine
+import threading
+import time
 
 
 class VulnAppTestCase(unittest.TestCase):
@@ -984,6 +987,109 @@ class TestFindingSuppression(unittest.TestCase):
 
         _, findings_restored = rm._compile_executive_summary(all_pocs, target)
         self.assertEqual([f["name"] for f in findings_restored], ["Reflected_XSS"])
+
+
+class _HangingModule:
+    """A fake module whose run() blocks past the orchestrator's timeout --
+    the same shape as a pathological blocking call that ignores its own
+    timeout=. Bounded at 6s (not literally forever) so this thread exits
+    on its own and doesn't leave the test PROCESS itself hanging at
+    interpreter shutdown (concurrent.futures registers an atexit hook that
+    joins every thread any ThreadPoolExecutor ever started, regardless of
+    shutdown(wait=False) -- confirmed empirically: an unbounded wait()
+    here made the whole suite hang forever after printing "OK", even
+    though the orchestrator-level fix itself worked correctly). 6s is
+    still well past the 2s timeout used below, so it genuinely proves the
+    orchestrator doesn't wait for this thread to finish.
+    """
+    poc_events = []
+    results = {}
+
+    def run(self):
+        threading.Event().wait(timeout=6)
+
+
+class _RaisingModule:
+    """A fake module whose run() raises mid-execution -- simulates e.g. a
+    ConnectionError from a target that died mid-crawl."""
+    poc_events = []
+    results = {}
+
+    def run(self):
+        raise ConnectionError("simulated: target became unreachable mid-scan")
+
+
+class _FastModule:
+    """A fake module that succeeds immediately -- the control used to prove
+    OTHER modules aren't affected by a hung/crashed sibling."""
+    poc_events = []
+
+    def __init__(self):
+        self.results = {"ok": True}
+
+    def run(self):
+        return self.results
+
+
+class TestOrchestratorResilience(unittest.TestCase):
+    """
+    Regression target: _run_module_async's timeout handling used a `with
+    ThreadPoolExecutor(...) as pool:` block, but the print/return after
+    the try/except sat OUTSIDE that block (same indent as `with` itself).
+    ThreadPoolExecutor.__exit__ calls shutdown(wait=True), which blocks
+    until the submitted future actually finishes -- including one that
+    already "timed out" in the except branch. future.cancel() is a no-op
+    once a thread has started, so a module that genuinely HANGS (as
+    opposed to raising, or just being slow) made __exit__ stall the
+    entire asyncio event loop until that hung thread finished, if ever --
+    directly contradicting the timeout branch's own "storing partial
+    results, continuing" log message. Fixed by not using a context
+    manager and calling shutdown(wait=False) in every branch instead.
+
+    Confirmed via git stash: this exact test, run against the pre-fix
+    code, did not return within 6 seconds of a 2-second timeout (the
+    fix makes it return in ~2s).
+    """
+
+    def test_hanging_module_does_not_block_the_event_loop(self):
+        engine = DBASEngine("http://example.com", {})
+
+        async def run_it():
+            start = time.time()
+            display, result, poc_events = await engine._run_module_async(_HangingModule(), timeout=2)
+            return time.time() - start, result
+
+        elapsed, result = asyncio.run(run_it())
+        self.assertLess(elapsed, 6, f"Blocked for {elapsed:.1f}s instead of returning promptly after the 2s timeout")
+        self.assertIn("timed out", result.get("error", ""))
+
+    def test_raising_module_is_isolated_and_does_not_propagate(self):
+        engine = DBASEngine("http://example.com", {})
+
+        async def run_it():
+            display, result, poc_events = await engine._run_module_async(_RaisingModule(), timeout=5)
+            return result
+
+        result = asyncio.run(run_it())
+        self.assertIn("error", result)
+        self.assertIn("unreachable", result["error"])
+
+    def test_one_module_crashing_does_not_affect_a_sibling_module(self):
+        # Two modules "staggered" the same way orchestrator.py's Stage 3
+        # does (one asyncio task per module, gathered together) -- the
+        # crashing one must not take down the other's result.
+        engine = DBASEngine("http://example.com", {})
+        fast = _FastModule()
+
+        async def run_both():
+            return await asyncio.gather(
+                engine._run_module_async(_RaisingModule(), timeout=5),
+                engine._run_module_async(fast, timeout=5),
+            )
+
+        (display_a, result_a, _), (display_b, result_b, _) = asyncio.run(run_both())
+        self.assertIn("error", result_a)
+        self.assertEqual(result_b, {"ok": True}, "A sibling module's result was lost when another module crashed")
 
 
 if __name__ == "__main__":
