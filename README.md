@@ -31,6 +31,7 @@ Nyxel is a unified, enterprise-grade Application Security Testing (AST) platform
 ### Prerequisites
 *   **Python 3.8+**
 *   **Node.js 24+** (for UI dashboard compilation)
+*   **Docker** (Docker Desktop or equivalent, running) — required for Nyxel's own auth database (user accounts, roles, invites). `./run_nyxel.sh` starts this Postgres container for you automatically via `docker-compose.dev.yml`; scan execution itself doesn't need it, only login/team management (see [OPERATIONS.md](OPERATIONS.md)).
 
 ### 1. Backend Engine Setup
 Clone the repository and run the setup scripts:

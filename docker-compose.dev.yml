@@ -6,7 +6,7 @@ version: '3.8'
 # itself.
 #
 # Usage: docker compose -f docker-compose.dev.yml up -d
-# Then set DATABASE_URL=postgresql://dbas:dbas_dev_password@localhost:5433/dbas
+# Then set DBAS_DATABASE_URL=postgresql://dbas:dbas_dev_password@localhost:5433/dbas
 # (see DBAS_Engine/core/auth/db.py for the default if unset).
 services:
   dbas-postgres:
