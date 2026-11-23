@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Check, ChevronDown, ExternalLink, FileArchive, Github, Layers, ShieldCheck, Sparkles, UploadCloud, X } from 'lucide-react'
@@ -29,6 +29,8 @@ function formatBytes(bytes: number): string {
 interface RescanState {
   path?: string
   filename?: string
+  githubRepo?: string
+  githubBranch?: string
 }
 
 export function CodeReviewScanPage() {
@@ -37,7 +39,7 @@ export function CodeReviewScanPage() {
   const rescan = (location.state as RescanState | null) ?? null
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const [sourceMode, setSourceMode] = useState<SourceMode>('upload')
+  const [sourceMode, setSourceMode] = useState<SourceMode>(rescan?.githubRepo ? 'github' : 'upload')
   const [file, setFile] = useState<File | null>(null)
   const [uploadedPath, setUploadedPath] = useState<string | null>(rescan?.path ?? null)
   const [rescanFilename, setRescanFilename] = useState<string | null>(rescan?.filename ?? null)
@@ -68,12 +70,24 @@ export function CodeReviewScanPage() {
   })
 
   const importRepo = useMutation({
-    mutationFn: () => api.importGithubRepo(selectedRepo, selectedBranch),
+    mutationFn: (args?: { repo: string; branch: string }) =>
+      api.importGithubRepo(args?.repo ?? selectedRepo, args?.branch ?? selectedBranch),
     onSuccess: (res) => {
       setUploadedPath(res.path)
       setRescanFilename(res.filename)
     },
   })
+
+  // Re-scan of a GitHub import: fetch the repo's current code rather than
+  // the snapshot taken at the original import.
+  const githubRescan = rescan?.githubRepo ? { repo: rescan.githubRepo, branch: rescan.githubBranch ?? '' } : null
+  const startedRescanImport = useRef(false)
+  useEffect(() => {
+    if (githubRescan && !startedRescanImport.current) {
+      startedRescanImport.current = true
+      importRepo.mutate(githubRescan)
+    }
+  }, [githubRescan, importRepo])
 
   const startScan = useMutation({
     mutationFn: (req: ScanStartRequest) => api.startScan(req),
@@ -137,11 +151,17 @@ export function CodeReviewScanPage() {
         <Card>
           <CardHeader
             title="Codebase"
-            subtitle={rescan?.path ? 'Re-scanning a previously uploaded codebase' : 'Upload a .zip (up to 150MB) or import a repo from GitHub'}
+            subtitle={
+              githubRescan
+                ? `Re-importing ${githubRescan.repo}@${githubRescan.branch} from GitHub for a fresh scan`
+                : rescan?.path
+                  ? 'Re-scanning a previously uploaded codebase'
+                  : 'Upload a .zip (up to 150MB) or import a repo from GitHub'
+            }
             action={<FileArchive className="size-4 text-text-muted" />}
           />
           <CardBody>
-            {!file && !displayName && !rescan?.path && (
+            {!file && !displayName && !rescan?.path && !githubRescan && (
               <div className="mb-3 flex gap-2">
                 <button
                   className={cn(

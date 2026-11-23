@@ -109,7 +109,7 @@ export function RepositoriesPage() {
                       variant="secondary"
                       size="sm"
                       icon={<RefreshCw className="size-3.5" />}
-                      onClick={() => navigate('/scan/new/code', { state: { path: r.target, filename: r.displayName } })}
+                      onClick={() => navigate('/scan/new/code', { state: rescanState(r) })}
                     >
                       Re-scan
                     </Button>
@@ -122,4 +122,13 @@ export function RepositoriesPage() {
       </Card>
     </AppShell>
   )
+}
+
+// A GitHub import ("owner/repo@branch") is re-imported so the re-scan sees
+// the repo's current code; a zip upload can only re-use its stored copy.
+const GITHUB_IMPORT = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)@(.+)$/
+
+function rescanState(r: RepoRow) {
+  const m = GITHUB_IMPORT.exec(r.displayName)
+  return m ? { githubRepo: m[1], githubBranch: m[2] } : { path: r.target, filename: r.displayName }
 }

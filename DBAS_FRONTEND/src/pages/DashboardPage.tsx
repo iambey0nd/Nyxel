@@ -46,12 +46,12 @@ export function DashboardPage() {
     >
       <div className="space-y-5 pb-10">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <StatCard icon={<Sparkles className="size-4" />} label="Total Pentests" value={scans.length} />
-          <StatCard icon={<Target className="size-4" />} label="Unique Targets" value={uniqueTargets} />
+          <StatCard icon={<Sparkles className="size-4" />} label="Total Pentests" value={isLoading ? null : scans.length} />
+          <StatCard icon={<Target className="size-4" />} label="Unique Targets" value={isLoading ? null : uniqueTargets} />
           <StatCard
             icon={<AlertTriangle className="size-4" />}
             label="Critical Findings"
-            value={totalCritical}
+            value={isLoading ? null : totalCritical}
             tone={totalCritical > 0 ? 'critical' : 'default'}
           />
         </div>
@@ -91,7 +91,7 @@ export function DashboardPage() {
         <Card>
           <CardHeader
             title="Recent Pentests"
-            subtitle={`${scans.length} total`}
+            subtitle={isLoading ? 'Loading…' : `${scans.length} total`}
             action={
               scans.length > 0 && (
                 <button
@@ -164,7 +164,7 @@ function StatCard({
 }: {
   icon: React.ReactNode
   label: string
-  value: number
+  value: number | null
   tone?: 'default' | 'critical'
 }) {
   return (
@@ -181,7 +181,7 @@ function StatCard({
         </div>
         <div>
           <p className="text-xs text-text-muted">{label}</p>
-          <p className="text-2xl font-bold text-text">{value}</p>
+          <p className="text-2xl font-bold text-text">{value ?? '—'}</p>
         </div>
       </CardBody>
     </Card>

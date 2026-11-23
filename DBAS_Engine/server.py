@@ -9,7 +9,7 @@ import stat
 import shutil
 import zipfile
 import contextvars
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from typing import Dict, Any, List, Optional
 from dotenv import load_dotenv
 # Reports, PoC scripts, history_db.json and missions are written to paths
@@ -1717,14 +1717,20 @@ class FindingSuppressRequest(BaseModel):
     note: str = ""
 
 
+def _read_history() -> list:
+    """history_db.json, with module names written by older versions fixed
+    up for display (they split "SQLi Scanner" as "SQ Li Scanner")."""
+    with open("reports/history_db.json", "r") as f:
+        return json.loads(f.read().replace('"SQ Li Scanner"', '"SQLi Scanner"'))
+
+
 @app.get("/api/scan/history", dependencies=[Depends(verify_api_key)])
 def get_scan_history():
     history_file = "reports/history_db.json"
     if not os.path.exists(history_file):
         return []
     try:
-        with open(history_file, "r") as f:
-            return json.load(f)
+        return _read_history()
     except Exception as e:
         raise HTTPException(
             status_code=500, detail=f"Failed to read history database: {e}")
@@ -1736,8 +1742,7 @@ def get_scan_history_item(scan_id: str):
     if not os.path.exists(history_file):
         raise HTTPException(status_code=404, detail="Scan history is empty.")
     try:
-        with open(history_file, "r") as f:
-            history = json.load(f)
+        history = _read_history()
     except Exception as e:
         raise HTTPException(
             status_code=500, detail=f"Failed to read history database: {e}")
@@ -1835,6 +1840,10 @@ def get_discovered_assets():
             url = page.get("url")
             if not url:
                 continue
+            if not urlparse(url).scheme:
+                # The crawler occasionally records a page as a bare path
+                # ("/api/bootstrap"); without a host it can't be grouped.
+                url = urljoin(entry.get("target", ""), url)
             loot = page.get("loot", {}) if isinstance(page.get("loot"), dict) else {}
             forms = loot.get("forms", [])
             links = loot.get("links", {}) if isinstance(loot.get("links"), dict) else {}

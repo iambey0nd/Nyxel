@@ -1,6 +1,9 @@
 import { useNavigate } from 'react-router-dom'
 import { Check, FileSearch, Globe, ShieldOff, Sparkles } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
+import { DAST_MODULE_GROUPS } from '../lib/types'
+
+const DAST_MODULE_COUNT = DAST_MODULE_GROUPS.reduce((n, g) => n + g.modules.length, 0)
 
 const TYPES = [
   {
@@ -15,7 +18,7 @@ const TYPES = [
     icon: Globe,
     title: 'Web App Pentest',
     description: 'Authenticated pentest of your running web app and APIs.',
-    points: ['19 live DAST attack modules', 'Validated findings with PoCs', 'Auth, session & JWT testing'],
+    points: [`${DAST_MODULE_COUNT} live DAST attack modules`, 'Validated findings with PoCs', 'Auth, session & JWT testing'],
   },
 ]
 

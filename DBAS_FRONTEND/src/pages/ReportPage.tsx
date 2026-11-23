@@ -56,7 +56,7 @@ export function ReportPage() {
       title={displayTarget}
       subtitle={`${formatTimestamp(entry.timestamp)} · ${formatDuration(entry.scan_duration_seconds)}`}
       actions={
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           {entry.report_pdf && (
             <Button size="sm" variant="secondary" icon={<Download className="size-3.5" />} onClick={() => window.open(api.reportPdfUrl(entry.report_pdf), '_blank')}>
               Audit PDF
