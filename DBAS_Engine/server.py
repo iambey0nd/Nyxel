@@ -1911,7 +1911,13 @@ def get_supply_chain_findings():
             manifest_file = f.get("manifest_file", "")
             if not library or not cve:
                 continue
-            key = f"{cve}::{library}::{manifest_file}"
+            # Each import/upload of the same repo extracts to a new
+            # uploads/<uuid>/codebase/ folder; keying on that absolute path
+            # listed one row per scan. Key on the repo identity plus the
+            # manifest's path inside the repo instead.
+            scan_label = entry.get("codebase_filename") or entry.get("target", "")
+            rel_manifest = manifest_file.split("/codebase/", 1)[1] if "/codebase/" in manifest_file else manifest_file
+            key = f"{cve}::{library}::{scan_label}::{rel_manifest}"
             existing = deps_by_key.get(key)
             if existing and existing["last_seen"] >= last_seen:
                 continue
@@ -1928,6 +1934,7 @@ def get_supply_chain_findings():
                 "reachability": f.get("reachability", "unknown"),
                 "scan_id": entry.get("scan_id", ""),
                 "scan_target": entry.get("target", ""),
+                "scan_label": entry.get("codebase_filename") or entry.get("target", ""),
                 "last_seen": last_seen,
             }
 

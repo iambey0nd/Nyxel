@@ -274,5 +274,7 @@ class NotificationIntegration(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "last_triggered_at": self.last_triggered_at.isoformat() if self.last_triggered_at else None,
             "last_status": self.last_status,
-            "last_error": self.last_error,
+            # Error text from the HTTP client embeds the full webhook URL,
+            # whose path IS the secret for Slack-style webhooks.
+            "last_error": self.last_error.replace(self.url, self.masked_url()) if self.last_error and self.url else self.last_error,
         }

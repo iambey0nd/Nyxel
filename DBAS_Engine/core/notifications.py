@@ -73,9 +73,12 @@ def send(integration_type: str, url: str, target: str, scan_id: str, summary: di
     try:
         # No redirects: a 3xx to an internal address would bypass check_destination.
         resp = requests.post(url, json=payload, timeout=_REQUEST_TIMEOUT, allow_redirects=False)
-        resp.raise_for_status()
     except requests.RequestException as e:
-        raise NotificationError(str(e))
+        # The exception text includes the full URL; a webhook URL's path
+        # is its secret, and this message is stored and shown in the UI.
+        raise NotificationError(f"Request failed ({type(e).__name__}).")
+    if not resp.ok:
+        raise NotificationError(f"Webhook returned HTTP {resp.status_code} {resp.reason}.")
 
 
 def check_destination(url: str) -> None:

@@ -265,6 +265,7 @@ export interface SupplyChainDependency {
   reachability: Reachability
   scan_id: string
   scan_target: string
+  scan_label?: string
   last_seen: string
 }
 

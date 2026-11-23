@@ -27,14 +27,25 @@ export function RepositoriesPage() {
   const canScan = user?.role === 'admin' || user?.role === 'analyst'
 
   const repos = useMemo<RepoRow[]>(() => {
+    // Keyed by the repo/archive name, not the upload path: every GitHub
+    // import or zip upload extracts to a fresh uploads/<uuid>/ folder, so
+    // keying on the path listed the same repo once per scan.
     const byTarget = new Map<string, RepoRow>()
+    // Older history entries sometimes lack codebase_filename; borrow it from
+    // another scan of the same upload folder when one recorded it.
+    const nameByTarget = new Map<string, string>()
+    for (const entry of history ?? []) {
+      if (entry.codebase_filename) nameByTarget.set(entry.target, entry.codebase_filename)
+    }
     for (const entry of history ?? []) {
       if (!entry.target.includes('/uploads/')) continue
       const worst = entry.findings.reduce((acc, f) => (severityRank(f.severity) > severityRank(acc) ? f.severity : acc), 'Info')
-      const existing = byTarget.get(entry.target)
-      const displayName = entry.codebase_filename || entry.target.split('/').filter(Boolean).slice(-2)[0] || entry.target
+      const name = entry.codebase_filename || nameByTarget.get(entry.target)
+      const key = name || entry.target
+      const existing = byTarget.get(key)
+      const displayName = name || entry.target.split('/').filter(Boolean).slice(-2)[0] || entry.target
       if (!existing) {
-        byTarget.set(entry.target, {
+        byTarget.set(key, {
           target: entry.target,
           displayName,
           scanCount: 1,
@@ -47,6 +58,7 @@ export function RepositoriesPage() {
         if (new Date(entry.timestamp) > new Date(existing.lastScanned)) {
           existing.lastScanned = entry.timestamp
           existing.lastScanId = entry.scan_id
+          existing.target = entry.target
           if (entry.codebase_filename) existing.displayName = entry.codebase_filename
         }
         if (severityRank(worst) > severityRank(existing.worstSeverity)) existing.worstSeverity = worst

@@ -20,6 +20,10 @@ export default defineConfig({
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
       },
+      // FastAPI's interactive docs (linked from the API page) and the
+      // schema they load live on the backend too.
+      '/docs': { target: 'http://127.0.0.1:8000', changeOrigin: true },
+      '/openapi.json': { target: 'http://127.0.0.1:8000', changeOrigin: true },
     },
   },
   preview: {

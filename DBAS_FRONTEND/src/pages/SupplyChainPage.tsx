@@ -25,7 +25,7 @@ export function SupplyChainPage() {
 
   const deps = useMemo(() => {
     const rows = data?.dependencies ?? []
-    return [...rows].sort((a, b) => severityRank(a.severity) - severityRank(b.severity))
+    return [...rows].sort((a, b) => severityRank(b.severity) - severityRank(a.severity))
   }, [data])
 
   function toggle(key: string) {
@@ -75,7 +75,8 @@ export function SupplyChainPage() {
                           {d.library}@{d.version} <span className="text-text-muted">— {d.cve}</span>
                         </p>
                         <p className="truncate text-xs text-text-muted">
-                          {d.scan_target} · {formatTimestamp(d.last_seen)}
+                          {d.scan_label || d.scan_target} · <span className="font-mono">{manifestLabel(d.manifest_file)}</span> ·{' '}
+                          {formatTimestamp(d.last_seen)}
                         </p>
                       </div>
                       <Badge tone={d.is_direct ? 'neutral' : 'muted'}>
@@ -99,7 +100,7 @@ export function SupplyChainPage() {
                           </div>
                           <div className="sm:col-span-2">
                             <p className="text-[11px] uppercase tracking-wide text-text-muted">Manifest</p>
-                            <p className="truncate font-mono text-xs text-text">{d.manifest_file}</p>
+                            <p className="truncate font-mono text-xs text-text">{manifestLabel(d.manifest_file)}</p>
                           </div>
                         </div>
                         {d.reachability === 'imported' && (
@@ -126,4 +127,12 @@ export function SupplyChainPage() {
       </Card>
     </AppShell>
   )
+}
+
+// Manifests from Code Review scans live under the server's
+// uploads/<uuid>/codebase/ folder; show the path inside the repo instead.
+function manifestLabel(path: string): string {
+  const marker = '/codebase/'
+  const i = path.indexOf(marker)
+  return i >= 0 ? path.slice(i + marker.length) : path
 }
