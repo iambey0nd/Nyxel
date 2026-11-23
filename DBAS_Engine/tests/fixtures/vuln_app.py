@@ -82,8 +82,12 @@ _CMDI_COUNTER_LOCK = threading.Lock()
 _WEAKRAND_SEQ_COUNTER = itertools.count(1000)
 _LDAP_USERS = {"alice", "bob", "admin"}
 _XML_USERS = {"alice", "bob", "admin"}
-_LFI_SANDBOX_DIR = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "_lfi_oracle_sandbox")
-_os.makedirs(_LFI_SANDBOX_DIR, exist_ok=True)
+# LFITesterModule tries traversal depths of 4 and 8, so the sandbox must sit
+# at most 8 directories below "/" for "../"*8 + "etc/passwd" to resolve.
+# Placing it inside the checkout made the result depend on where the repo
+# lives (a CI runner's /home/runner/work/<repo>/<repo>/... is 9 deep).
+import tempfile as _tempfile
+_LFI_SANDBOX_DIR = _tempfile.mkdtemp(prefix="nyxel_lfi_oracle_", dir="/tmp" if _os.path.isdir("/tmp") else None)
 
 
 def _ldap_filter_eval(raw_value):

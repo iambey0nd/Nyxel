@@ -1117,10 +1117,13 @@ class TestScanWriteAccessRBAC(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
-            from core.auth.db import SessionLocal, engine
+            from core.auth.db import SessionLocal, engine, init_db
             from sqlalchemy import text
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
+            # A fresh database (e.g. CI's) has no tables until the server's
+            # startup hook runs; this test never starts the server.
+            init_db()
         except Exception as e:
             raise unittest.SkipTest(f"Postgres dev instance not reachable ({e}) -- skipping RBAC integration test.")
 

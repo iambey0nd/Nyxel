@@ -1,0 +1,85 @@
+name: CI
+
+# The regression suite previously ran only in a local pre-push hook, which
+# a fresh clone doesn't have, and nothing type-checked or built the
+# frontend -- which is how the committed DBAS_FRONTEND/dist went stale.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  backend-tests:
+    name: Backend regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # Login, roles and session-revocation tests need the real auth DB;
+      # without it those tests skip rather than fail.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dbas
+          POSTGRES_PASSWORD: dbas_dev_password
+          POSTGRES_DB: dbas
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U dbas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DBAS_DATABASE_URL: postgresql://dbas:dbas_dev_password@localhost:5433/dbas
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Bot Evaluator tests drive Playwright's Chromium; the dictionary-attack
+      # tests use Selenium with the Chrome preinstalled on the runner.
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run regression suite
+        working-directory: DBAS_Engine
+        run: python -m unittest tests.test_regression -v
+
+  frontend-build:
+    name: Frontend type-check and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: DBAS_FRONTEND
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: DBAS_FRONTEND/package-lock.json
+
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+
+      # server.py serves the committed dist/ in production, so it must match
+      # the source. Builds are reproducible, so any difference means someone
+      # changed the frontend without rebuilding.
+      - name: Check committed dist/ is up to date
+        run: |
+          if ! git diff --quiet -- dist || [ -n "$(git status --porcelain -- dist)" ]; then
+            echo "::error::DBAS_FRONTEND/dist is out of date. Run 'npm run build' in DBAS_FRONTEND and commit the result."
+            git status --short -- dist
+            exit 1
+          fi
