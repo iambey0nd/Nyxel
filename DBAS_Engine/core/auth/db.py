@@ -40,4 +40,10 @@ def get_db():
 def init_db():
     """Creates all tables that don't exist yet. Call once at server startup."""
     from . import models  # noqa: F401 — import registers models on Base.metadata
+    from sqlalchemy import text
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        # create_all never alters an existing table; columns added after a
+        # table first shipped are added here until Alembic exists.
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS sessions_valid_after TIMESTAMPTZ"))
+        conn.execute(text("DELETE FROM revoked_tokens WHERE expires_at < now()"))

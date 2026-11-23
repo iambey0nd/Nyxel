@@ -62,11 +62,28 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
-def create_access_token(user_id: str, role: str) -> str:
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def session_version(sessions_valid_after: datetime | None) -> int | None:
+    """Exact (microsecond) identity of a user's current session generation.
+    Compared for equality, not ordering: JWT iat is whole seconds, so a
+    time comparison can't tell apart sessions issued in the same second as
+    a password change."""
+    if sessions_valid_after is None:
+        return None
+    if sessions_valid_after.tzinfo is None:
+        sessions_valid_after = sessions_valid_after.replace(tzinfo=timezone.utc)
+    return (sessions_valid_after - _EPOCH) // timedelta(microseconds=1)
+
+
+def create_access_token(user_id: str, role: str, sessions_valid_after: datetime | None = None) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
         "role": role,
+        "jti": secrets.token_hex(16),
+        "sv": session_version(sessions_valid_after),
         "iat": now,
         "exp": now + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS),
     }

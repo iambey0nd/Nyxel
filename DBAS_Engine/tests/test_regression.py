@@ -17,6 +17,7 @@ import asyncio
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1292,6 +1293,13 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
     separately) showed the friendly name once finished.
     """
 
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {"DBAS_API_KEY": "regression-test-key"})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+
     def test_status_endpoint_surfaces_codebase_filename_for_a_running_scan(self):
         from fastapi.testclient import TestClient
         import server as server_module
@@ -1304,7 +1312,7 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
         server_module.scans[scan_id] = state
         try:
             client = TestClient(server_module.app)
-            r = client.get(f"/api/scan/status?scan_id={scan_id}")
+            r = client.get(f"/api/scan/status?scan_id={scan_id}", headers={"X-API-Key": "regression-test-key"})
             self.assertEqual(r.status_code, 200)
             body = r.json()
             self.assertEqual(body["codebase_filename"], "jaimilshah/some-repo@main")
@@ -1323,7 +1331,7 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
         server_module.scans[scan_id] = state
         try:
             client = TestClient(server_module.app)
-            r = client.get(f"/api/scan/status?scan_id={scan_id}")
+            r = client.get(f"/api/scan/status?scan_id={scan_id}", headers={"X-API-Key": "regression-test-key"})
             self.assertEqual(r.status_code, 200)
             self.assertIsNone(r.json()["codebase_filename"])
         finally:
@@ -1332,3 +1340,177 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDeploymentHardening(unittest.TestCase):
+    """
+    Regression targets from the pre-go-live security review:
+    - nmap option injection: a Network scan target of "--script=<file>"
+      made nmap run arbitrary Lua (confirmed); targets must be a plain host.
+    - Code Review scans could target any server directory ("/", config/),
+      surfacing Nyxel's own signing keys via the secret scanner.
+    - The scanner could be pointed at the host's internal network and the
+      cloud metadata service; a decimal IP ("134744072" == 8.8.8.8) also
+      skipped domain-ownership verification.
+    - Unset DBAS_API_KEY left the whole API unauthenticated; the key was
+      also accepted in the query string.
+    - Uploads only capped the compressed size (zip bombs).
+    """
+
+    KEY = "regression-test-key"
+
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {"DBAS_API_KEY": self.KEY})
+        self._env.start()
+        os.environ.pop("DBAS_ALLOW_INTERNAL_TARGETS", None)
+        from fastapi.testclient import TestClient
+        import server as server_module
+        self.server = server_module
+        self.client = TestClient(server_module.app)
+        self.h = {"X-API-Key": self.KEY}
+
+    def tearDown(self):
+        self._env.stop()
+
+    def _start(self, **body):
+        return self.client.post("/api/scan/start", headers=self.h, json=body)
+
+    def test_api_requires_credentials_and_rejects_query_string_key(self):
+        self.assertEqual(self.client.get("/api/scan/history").status_code, 401)
+        self.assertEqual(self.client.get(f"/api/scan/history?api_key={self.KEY}").status_code, 401)
+        self.assertEqual(self.client.get("/api/scan/history", headers=self.h).status_code, 200)
+
+    def test_network_target_cannot_inject_nmap_options(self):
+        r = self._start(target="--script=/tmp/x.nse", scan_mode="NETWORK", confirm_authorized="t")
+        self.assertEqual(r.status_code, 400)
+        from modules.network_scanner import NetworkScannerModule
+        result = NetworkScannerModule("--script=/tmp/x.nse", {}).run()
+        self.assertIn("not a valid hostname", result.get("message", ""))
+        self.assertEqual(result["open_ports"], [])
+
+    def test_code_review_target_must_be_inside_uploads(self):
+        for target in ("/", os.path.abspath("config")):
+            self.assertEqual(self._start(target=target, scan_mode="SAST").status_code, 400, target)
+        # A directory passed without scan_mode is still treated as a codebase.
+        self.assertEqual(self._start(target=os.path.abspath("config"), confirm_authorized="t").status_code, 400)
+        gone = os.path.join(self.server.UPLOADS_DIR, "no-such-upload", "codebase")
+        self.assertEqual(self._start(target=gone, scan_mode="SAST").status_code, 404)
+
+    def test_internal_and_metadata_targets_are_refused(self):
+        for target in ("http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:5433/", "http://2130706433/"):
+            self.assertEqual(self._start(target=target, confirm_authorized="t").status_code, 403, target)
+        self.assertEqual(self._start(target="10.0.0.5", scan_mode="NETWORK", confirm_authorized="t").status_code, 403)
+
+    def test_internal_opt_in_never_allows_link_local(self):
+        from core.target_policy import check_target_host, TargetPolicyError
+        with mock.patch.dict(os.environ, {"DBAS_ALLOW_INTERNAL_TARGETS": "1"}):
+            check_target_host("127.0.0.1")
+            check_target_host("10.0.0.5")
+            for host in ("169.254.169.254", "::ffff:169.254.169.254"):
+                with self.assertRaises(TargetPolicyError):
+                    check_target_host(host)
+
+    def test_decimal_ip_cannot_skip_domain_verification(self):
+        from core.domain_verification import is_public_hostname
+        self.assertTrue(is_public_hostname("134744072"))
+        self.assertTrue(is_public_hostname("8.8.8.8"))
+        self.assertFalse(is_public_hostname("10.0.0.5"))
+
+    def test_zip_bomb_is_rejected_without_leaving_files(self):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("big.bin", b"\0" * (self.server.MAX_EXTRACTED_BYTES + 1))
+        before = set(os.listdir(self.server.UPLOADS_DIR))
+        r = self.client.post("/api/scan/upload-codebase", headers=self.h,
+                             files={"file": ("bomb.zip", buf.getvalue(), "application/zip")})
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(set(os.listdir(self.server.UPLOADS_DIR)), before)
+
+    def test_notification_webhook_cannot_target_metadata_service(self):
+        from core import notifications
+        with self.assertRaises(notifications.NotificationError):
+            notifications.check_destination("http://169.254.169.254/latest/meta-data/")
+        with self.assertRaises(notifications.NotificationError):
+            notifications.check_destination("file:///etc/passwd")
+
+
+class TestSessionRevocation(unittest.TestCase):
+    """Logging out must end the session itself (a copied token stopped
+    working only when it expired); a password change must end every OTHER
+    session while keeping the one that changed it. Needs the dev Postgres
+    instance; skips if it isn't reachable."""
+
+    EMAIL = "regression-test-revocation@example.com"
+    PASSWORD = "RegressionTest123!"
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from core.auth.db import engine, init_db
+            from sqlalchemy import text
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            init_db()
+        except Exception as e:
+            raise unittest.SkipTest(f"Postgres dev instance not reachable ({e}).")
+        from core.auth.db import SessionLocal
+        from core.auth.models import User
+        from core.auth.security import hash_password
+        import uuid
+        cls.db = SessionLocal()
+        existing = cls.db.query(User).filter(User.email == cls.EMAIL).first()
+        if existing:
+            cls.db.delete(existing)
+            cls.db.commit()
+        cls.db.add(User(id=uuid.uuid4().hex, email=cls.EMAIL, name="Revocation Test",
+                        hashed_password=hash_password(cls.PASSWORD), role="analyst", is_active=True))
+        cls.db.commit()
+
+    @classmethod
+    def tearDownClass(cls):
+        if not hasattr(cls, "db"):
+            return
+        from core.auth.models import User
+        u = cls.db.query(User).filter(User.email == cls.EMAIL).first()
+        if u:
+            cls.db.delete(u)
+            cls.db.commit()
+        cls.db.close()
+
+    def _login(self, password=None):
+        from fastapi.testclient import TestClient
+        import server as server_module
+        c = TestClient(server_module.app)
+        r = c.post("/api/auth/login", json={"email": self.EMAIL, "password": password or self.PASSWORD})
+        self.assertEqual(r.status_code, 200, r.text)
+        return c
+
+    def test_logged_out_token_cannot_be_replayed(self):
+        c = self._login()
+        token = c.cookies.get("dbas_session")
+        c.post("/api/auth/logout")
+        from fastapi.testclient import TestClient
+        import server as server_module
+        replay = TestClient(server_module.app)
+        replay.cookies.set("dbas_session", token)
+        self.assertEqual(replay.get("/api/auth/me").status_code, 401)
+        self.assertEqual(replay.get("/api/scan/history").status_code, 401)
+
+    def test_password_change_ends_other_sessions_only(self):
+        a, b = self._login(), self._login()
+        new_password = "Changed-" + self.PASSWORD
+        try:
+            r = a.post("/api/auth/change-password",
+                       json={"current_password": self.PASSWORD, "new_password": new_password})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(a.get("/api/auth/me").status_code, 200)
+            self.assertEqual(b.get("/api/auth/me").status_code, 401)
+        finally:
+            from core.auth.models import User
+            from core.auth.security import hash_password
+            self.db.expire_all()
+            u = self.db.query(User).filter(User.email == self.EMAIL).first()
+            u.hashed_password = hash_password(self.PASSWORD)
+            self.db.commit()

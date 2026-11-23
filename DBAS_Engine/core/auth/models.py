@@ -51,6 +51,9 @@ class User(Base):
     role = Column(String, nullable=False, default="viewer")
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    # Session tokens issued before this moment are rejected -- set on
+    # password change so a stolen session can't outlive the password reset.
+    sessions_valid_after = Column(DateTime(timezone=True), nullable=True)
 
     def to_public_dict(self) -> dict:
         """Never include hashed_password — this is what any API response
@@ -63,6 +66,15 @@ class User(Base):
             "is_active": self.is_active,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class RevokedToken(Base):
+    """Session tokens explicitly logged out before their natural expiry.
+    Rows past expires_at are dead weight and can be pruned at any time."""
+    __tablename__ = "revoked_tokens"
+
+    jti = Column(String, primary_key=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class Invite(Base):

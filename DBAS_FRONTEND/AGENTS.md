@@ -21,10 +21,10 @@ start `python DBAS_Engine/server.py` separately for API calls to work.
 
 ## API Key
 
-The backend enforces `DBAS_API_KEY` once that env var is set server-side (see
-`DBAS_Engine/server.py`'s `verify_api_key`). Configure the matching key in the
-frontend via `VITE_DBAS_API_KEY` at build time (`.env.local`, gitignored). Leave
-it unset for local/dev use where the backend also has no key configured.
+The dashboard authenticates with the login session cookie only. Never put
+`DBAS_API_KEY` into the frontend (e.g. a `VITE_*` variable): anything Vite
+builds is shipped to every visitor's browser, and that key bypasses role
+checks. The key is for automation/CLI callers, sent as an `X-API-Key` header.
 
 ## Styling
 

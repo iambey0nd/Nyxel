@@ -71,11 +71,14 @@ def is_public_hostname(host: str) -> bool:
         return False
     if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
         return False
-    try:
-        ip = ipaddress.ip_address(host)
+    # canonical_ip also decodes decimal/hex/octal IPv4 spellings ("134744072"
+    # is 8.8.8.8) -- ipaddress.ip_address() alone rejects those, which let a
+    # public IP fall through to the "bare hostname, no dot" branch below and
+    # skip domain verification entirely.
+    from core.target_policy import canonical_ip
+    ip = canonical_ip(host)
+    if ip is not None:
         return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified)
-    except ValueError:
-        pass  # not an IP literal -- fall through to hostname checks
     if "." not in host:
         return False  # bare hostnames (e.g. a LAN machine name) have no public DNS zone
     return True

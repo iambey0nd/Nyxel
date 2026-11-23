@@ -19,24 +19,40 @@ from fastapi import Cookie, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .db import get_db
-from .models import User
-from .security import decode_access_token
+from .models import User, RevokedToken
+from .security import decode_access_token, session_version
 
 SESSION_COOKIE_NAME = "dbas_session"
+
+
+def user_from_session(token: Optional[str], db: Session) -> Optional[User]:
+    """The active user a session token belongs to, or None. The one place
+    every session-authenticated route checks a token: signature/expiry,
+    explicit logout, password-change cutoff, and current account state
+    (the role/active claims baked into the JWT are never trusted)."""
+    if not token:
+        return None
+    payload = decode_access_token(token)
+    if not payload:
+        return None
+    jti = payload.get("jti")
+    if jti and db.get(RevokedToken, jti):
+        return None
+    user = db.get(User, payload.get("sub"))
+    if not user or not user.is_active:
+        return None
+    if payload.get("sv") != session_version(user.sessions_valid_after):
+        return None
+    return user
 
 
 def get_current_user(
     dbas_session: Optional[str] = Cookie(default=None),
     db: Session = Depends(get_db),
 ) -> User:
-    if not dbas_session:
-        raise HTTPException(status_code=401, detail="Not authenticated.")
-    payload = decode_access_token(dbas_session)
-    if not payload:
-        raise HTTPException(status_code=401, detail="Session expired or invalid — please log in again.")
-    user = db.query(User).filter(User.id == payload["sub"]).first()
-    if not user or not user.is_active:
-        raise HTTPException(status_code=401, detail="Account not found or deactivated.")
+    user = user_from_session(dbas_session, db)
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated — please log in.")
     return user
 
 

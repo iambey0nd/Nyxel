@@ -65,7 +65,20 @@ You can easily launch the web-based administrative console using the automated s
 ```
 *(Starts the backend on `http://127.0.0.1:8000` and the dashboard on `http://localhost:8443` — open the dashboard URL in your browser)*
 
-**Alternatively, for manual development mode:**
+**Alternatively, for manual development mode** (with the auth database already running via `docker compose -f docker-compose.dev.yml up -d`):
+
+1.  **Start the Backend Daemon**:
+    ```bash
+    DBAS_ALLOW_INTERNAL_TARGETS=1 python DBAS_Engine/server.py
+    ```
+    *(Listens on all interfaces, port `8000`. `DBAS_ALLOW_INTERNAL_TARGETS=1` lets you scan apps on localhost/your LAN — never set it on a hosted server.)*
+
+2.  **Start the Frontend App**:
+    ```bash
+    cd DBAS_FRONTEND
+    npm run dev
+    ```
+    *(Accessible at `http://localhost:8443`)*
 
 ### Option B: Command Line Interface (CLI)
 You can run scans directly from the terminal.
@@ -96,29 +109,11 @@ python DBAS_Engine/cli.py --target http://localhost:5000/login --login-flow logi
 
 ---
 
-1.  **Start the Backend Daemon**:
-    ```bash
-    python DBAS_Engine/server.py
-    ```
-    *(Runs on `http://127.0.0.1:8000`)*
-
-2.  **Start the Frontend App**:
-    ```bash
-    cd DBAS_FRONTEND
-    npm run dev
-    ```
-    *(Accessible at `http://localhost:8443`)*
-
----
 
 ## 🔒 Production Deployment Configuration
 
-For secure cloud deployments, configure the following environment variables on the backend:
+Every API route requires a login session or an `X-API-Key` header. On first start, the server prints a one-time setup token to the console; the dashboard asks for it when you create the first (admin) account.
 
-| Variable | Description | Default |
-| :--- | :--- | :--- |
-| `DBAS_API_KEY` | Enforces header validation (`X-API-Key`) on all trigger requests | `""` (Open/Dev Mode) |
-| `DBAS_MAX_SCANS` | Limits the maximum number of concurrent running scan threads | `3` |
-| `DBAS_ALLOWED_ORIGINS` | Permitted CORS domains (comma separated) | Localhost ranges |
+Before exposing Nyxel beyond your own machine, read the deployment settings and security notes in **[OPERATIONS.md](OPERATIONS.md)** — in particular, do **not** set `DBAS_ALLOW_INTERNAL_TARGETS` on a hosted server, and never put `DBAS_API_KEY` into the frontend build.
 
 See **[OPERATIONS.md](OPERATIONS.md)** for the day-2 runbook: health checks, logs, backing up/restoring the auth database, and common failure modes.

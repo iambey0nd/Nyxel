@@ -22,9 +22,10 @@ export function LoginPage() {
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
+  const [setupToken, setSetupToken] = useState('')
 
   const submit = useMutation({
-    mutationFn: () => (isSetup ? api.register(email, name, password) : api.login(email, password)),
+    mutationFn: () => (isSetup ? api.register(email, name, password, undefined, setupToken) : api.login(email, password)),
     onSuccess: () => {
       invalidateAuth()
       navigate('/dashboard')
@@ -64,7 +65,17 @@ export function LoginPage() {
                 }}
               >
                 {isSetup && (
-                  <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} required />
+                  <>
+                    <Input
+                      label="Setup token"
+                      value={setupToken}
+                      onChange={(e) => setSetupToken(e.target.value)}
+                      required
+                      autoComplete="off"
+                      placeholder="Printed in the Nyxel server console"
+                    />
+                    <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} required />
+                  </>
                 )}
                 <Input
                   label="Email"

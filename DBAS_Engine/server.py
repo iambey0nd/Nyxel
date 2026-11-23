@@ -1,4 +1,3 @@
-from fastapi.responses import HTMLResponse
 import asyncio
 import sys
 import os
@@ -13,6 +12,11 @@ import contextvars
 from urllib.parse import urlparse
 from typing import Dict, Any, List, Optional
 from dotenv import load_dotenv
+# Reports, PoC scripts, history_db.json and missions are written to paths
+# relative to the working directory across the server, orchestrator and
+# modules. Pin it, so `python DBAS_Engine/server.py` from the repo root and
+# run_nyxel.sh (which starts from DBAS_Engine/) use the same data.
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
 # Loads DBAS_Engine/.env (gitignored, never committed) into the process
 # environment. Must run before any os.getenv() call below that depends on it.
 load_dotenv()
@@ -28,7 +32,6 @@ from core.orchestrator import NyxelEngine
 from core.rate_limit import limiter
 from core.suppression_store import add_suppression, remove_suppression, list_suppressions
 from core.auth.db import init_db
-from core.auth.security import decode_access_token
 from core.auth.dependencies import SESSION_COOKIE_NAME
 from core.auth import router as auth_router
 from core.auth import domains_router
@@ -130,147 +133,80 @@ def _init_auth_db():
     # until the database is available -- see docker-compose.dev.yml.
     try:
         init_db()
+        from core.auth.db import SessionLocal
+        db = SessionLocal()
+        try:
+            auth_router.announce_setup_token_if_needed(db)
+        finally:
+            db.close()
     except Exception as e:
         print(f"[!] Warning: could not initialize auth database ({e}). "
-              f"/api/auth/* and /api/team/* will be unavailable until the database "
-              f"is reachable -- see docker-compose.dev.yml. Scan functionality is unaffected.")
-
-
-@app.on_event("startup")
-def _warn_if_api_key_unset():
-    # The dev-mode no-op in verify_api_key() is a deliberate, documented
-    # tradeoff (see its own docstring) -- but a README note an operator has
-    # to go looking for is easy to miss when standing up a real deployment,
-    # and this server's own scan reports can contain operator-supplied
-    # secrets in plaintext by design (session cookies, test-account
-    # passwords -- see report_manager.py's file-permission hardening for
-    # that). Printing this loudly at every startup, not just documenting it
-    # once, is the cheap insurance against "we forgot to set DBAS_API_KEY
-    # before exposing this past localhost."
-    if not os.getenv("DBAS_API_KEY", ""):
-        print(
-            "=" * 78 + "\n"
-            "[!] WARNING: DBAS_API_KEY is not set -- every API endpoint is UNAUTHENTICATED.\n"
-            "    This is fine for local/dev use on your own machine. Before exposing this\n"
-            "    server to a network, a team, or the internet, set DBAS_API_KEY (see the\n"
-            "    README's 'Production Deployment Configuration' section).\n"
-            + "=" * 78
-        )
+              f"Login is unavailable until the database is reachable -- see "
+              f"docker-compose.dev.yml. Only X-API-Key callers can use the API meanwhile.")
 # API Key Authentication Setup
 API_KEY_NAME = "X-API-Key"
 api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
 
 
+def _api_key_valid(supplied: Optional[str]) -> bool:
+    expected_key = os.getenv("DBAS_API_KEY", "")
+    return bool(expected_key) and bool(supplied) and hmac.compare_digest(supplied, expected_key)
+
+
+def _session_user(dbas_session: Optional[str]):
+    from core.auth.db import SessionLocal
+    from core.auth.dependencies import user_from_session
+    from sqlalchemy.exc import OperationalError
+    if not dbas_session:
+        return None
+    db = SessionLocal()
+    try:
+        return user_from_session(dbas_session, db)
+    except OperationalError:
+        raise HTTPException(status_code=503, detail="Auth database is unreachable; try again shortly.")
+    finally:
+        db.close()
+
+
+def _not_authenticated() -> HTTPException:
+    return HTTPException(status_code=401, detail="Not authenticated: log in, or send a valid X-API-Key header.")
+
+
 def verify_api_key(
-    api_key: str = Depends(api_key_header),
-    api_key_qs: Optional[str] = Query(None, alias="api_key"),
+    api_key: Optional[str] = Depends(api_key_header),
     dbas_session: Optional[str] = Cookie(default=None),
 ):
-    """Enforces API key validation if configured in environment, OR a valid
-    logged-in user session (see core/auth/) as an alternative.
+    """Read access: a logged-in user (any role) or the DBAS_API_KEY header.
 
-    Dev-mode note: if DBAS_API_KEY is unset, auth is a deliberate no-op so the
-    tool works out of the box on a trusted local machine. Any real deployment
-    (see README "Production Deployment Configuration") MUST set DBAS_API_KEY,
-    at which point every route below actually enforces it.
-
-    Accepts the key via the X-API-Key header (used by all JSON fetch() calls)
-    or an api_key query param (needed for the PDF report endpoints, which the
-    frontend opens via <iframe src>/window.open — direct navigation can't
-    carry a custom header).
-
-    User auth is additive, not a replacement: an automation/CLI caller that
-    only ever knew the API key keeps working exactly as before. The
-    dashboard frontend, once a user is logged in, never needs to know the
-    API key at all — its session cookie satisfies this same gate.
+    Always enforced. There is no unauthenticated mode -- the dashboard
+    always has a login session, and automation/CLI callers use the key.
+    The key is accepted only as a header: query strings end up in proxy
+    access logs and browser history.
     """
-    expected_key = os.getenv("DBAS_API_KEY", "")
-    supplied = api_key or api_key_qs or ""
-    key_valid = bool(expected_key) and hmac.compare_digest(supplied, expected_key)
-
-    if key_valid:
-        return supplied
-
-    if dbas_session and decode_access_token(dbas_session):
-        return supplied
-
-    if expected_key:
-        raise HTTPException(
-            status_code=403,
-            detail="Invalid or missing X-API-Key (header or api_key query param), and no valid login session.")
-
-    # Dev mode: no DBAS_API_KEY configured at all -- unchanged no-op behavior
-    # for a trusted local machine, same as before user auth existed.
-    return supplied
+    if _api_key_valid(api_key):
+        return api_key
+    if _session_user(dbas_session):
+        return api_key
+    raise _not_authenticated()
 
 
 def require_scan_write_access(
-    api_key: str = Depends(api_key_header),
-    api_key_qs: Optional[str] = Query(None, alias="api_key"),
+    api_key: Optional[str] = Depends(api_key_header),
     dbas_session: Optional[str] = Cookie(default=None),
 ):
-    """
-    Same gate as verify_api_key, PLUS a role check for the session path.
-
-    Bug found by review: every scan-mutating route (start/stop a scan,
-    import/upload a codebase, suppress a finding) was gated by
-    verify_api_key alone, which only asks "does this caller have the
-    shared API key, OR a session cookie that merely DECODES (valid
-    signature, not expired)?" -- it never checks WHICH role that session
-    belongs to, and never re-checks the DB (a deactivated account's
-    still-unexpired JWT would also pass). That let a logged-in `viewer`
-    account -- documented in core/auth/models.py as "read-only... Cannot
-    start/stop scans" -- actually start scans, stop scans, import/upload
-    codebases, and suppress findings, identically to admin/analyst. The
-    per-user RBAC system (require_role, used correctly by
-    core/auth/router.py's team-management routes) was simply never wired
-    into these specific endpoints, which predate per-user roles and still
-    only had the deployment-level API-key gate.
-
-    An API-key caller is intentionally NOT subject to this role check --
-    see core/auth/dependencies.py's own design note: the shared API key
-    is a deployment-level secret for automation/CLI callers that have no
-    user account at all, and stays exactly as unrestricted as before
-    per-user roles existed. Only the user-session path gets the added
-    role check, layered on top of (not replacing) verify_api_key's
-    existing gate.
-    """
-    expected_key = os.getenv("DBAS_API_KEY", "")
-    supplied = api_key or api_key_qs or ""
-    key_valid = bool(expected_key) and hmac.compare_digest(supplied, expected_key)
-
-    if key_valid:
-        return supplied
-
-    if dbas_session:
-        payload = decode_access_token(dbas_session)
-        if payload:
-            from core.auth.db import SessionLocal
-            from core.auth.models import User
-            db = SessionLocal()
-            try:
-                # Fresh DB lookup, not the stale role claim baked into the
-                # JWT at login time -- a role change or deactivation must
-                # take effect immediately, same as get_current_user already
-                # does for the /api/auth/* and /api/team/* routes.
-                user = db.query(User).filter(User.id == payload.get("sub")).first()
-                if user and user.is_active and user.role in ("admin", "analyst"):
-                    return supplied
-                if user and user.is_active:
-                    raise HTTPException(
-                        status_code=403,
-                        detail="This action requires the admin or analyst role; your account is a viewer.")
-            finally:
-                db.close()
-
-    if expected_key:
+    """Write access (start/stop scans, uploads, suppressions): an admin or
+    analyst session, or the DBAS_API_KEY header. The API key is a
+    deployment-level secret for automation and is not role-restricted."""
+    if _api_key_valid(api_key):
+        return api_key
+    user = _session_user(dbas_session)
+    if not user:
+        raise _not_authenticated()
+    if user.role not in ("admin", "analyst"):
         raise HTTPException(
             status_code=403,
-            detail="Invalid or missing X-API-Key (header or api_key query param), and no valid login session.")
-
-    # Dev mode: no DBAS_API_KEY configured at all -- unchanged no-op behavior
-    # for a trusted local machine, same as before user auth existed.
-    return supplied
+            detail="This action requires the admin or analyst role; your account is a viewer.")
+    return api_key
 
 
 def is_production_mode() -> bool:
@@ -282,8 +218,7 @@ def is_production_mode() -> bool:
 
 
 # Targets that have actually been scanned through this server, used to stop
-# /api/sast/triage from being usable as an arbitrary-directory file-write
-# primitive (see server-side hardening below).
+# the findings-suppression endpoints from writing state for arbitrary targets.
 scanned_targets: set = set()
 
 # Where uploaded codebase archives (Code Review / SAST scans) are extracted.
@@ -291,6 +226,30 @@ scanned_targets: set = set()
 UPLOADS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 MAX_UPLOAD_BYTES = 150 * 1024 * 1024  # 150MB
+# The upload cap only bounds the compressed archive; a small zip can expand
+# to fill the disk. These bound what extraction is allowed to produce.
+MAX_EXTRACTED_BYTES = int(os.getenv("DBAS_MAX_EXTRACTED_MB", "1024")) * 1024 * 1024
+MAX_ARCHIVE_FILES = 100_000
+# Uploads stay on disk so Repositories can re-scan them; older ones are
+# pruned. 0 keeps them forever.
+UPLOAD_RETENTION_DAYS = int(os.getenv("DBAS_UPLOAD_RETENTION_DAYS", "30"))
+
+
+def _prune_old_uploads() -> None:
+    if UPLOAD_RETENTION_DAYS <= 0:
+        return
+    cutoff = time.time() - UPLOAD_RETENTION_DAYS * 86400
+    in_use = {os.path.realpath(s.target) for s in scans.values() if s.status == "running" and s.target}
+    for entry in os.listdir(UPLOADS_DIR):
+        path = os.path.join(UPLOADS_DIR, entry)
+        try:
+            if not os.path.isdir(path) or os.path.getmtime(path) >= cutoff:
+                continue
+            if any(t == os.path.realpath(path) or t.startswith(os.path.realpath(path) + os.sep) for t in in_use):
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            continue
 
 
 @app.post("/api/scan/upload-codebase", dependencies=[Depends(require_scan_write_access)])
@@ -325,7 +284,16 @@ async def upload_codebase(request: Request, file: UploadFile = File(...)):
     abs_extract_dir = os.path.abspath(extract_dir)
     try:
         with zipfile.ZipFile(zip_path) as zf:
-            for member in zf.infolist():
+            members = zf.infolist()
+            # zipfile never yields more than an entry's declared file_size,
+            # so the declared sizes are a hard bound on what extractall writes.
+            if len(members) > MAX_ARCHIVE_FILES:
+                raise HTTPException(status_code=413, detail=f"Archive has more than {MAX_ARCHIVE_FILES} files.")
+            if sum(m.file_size for m in members) > MAX_EXTRACTED_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Archive expands to more than {MAX_EXTRACTED_BYTES // (1024 * 1024)}MB.")
+            for member in members:
                 member_path = os.path.abspath(os.path.join(extract_dir, member.filename))
                 if member_path != abs_extract_dir and not member_path.startswith(abs_extract_dir + os.sep):
                     raise HTTPException(status_code=400, detail="Archive contains an unsafe path and was rejected.")
@@ -346,6 +314,7 @@ async def upload_codebase(request: Request, file: UploadFile = File(...)):
             os.remove(zip_path)
 
     scanned_targets.add(abs_extract_dir)
+    _prune_old_uploads()
     return {"path": extract_dir, "filename": file.filename}
 
 
@@ -363,21 +332,17 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
     SCAScannerModule, re-scan-from-history) is identical either way --
     those modules only know how to scan a directory already on disk, they
     don't care whether it arrived via zip upload or a GitHub import."""
-    from core.auth.dependencies import get_current_user
     from core.auth.models import GithubConnection
     from core.auth.db import SessionLocal
+    from core.auth.dependencies import user_from_session
     import core.github_integration as gh
 
     db = SessionLocal()
     try:
-        dbas_session = request.cookies.get(SESSION_COOKIE_NAME)
-        payload = decode_access_token(dbas_session) if dbas_session else None
-        if not payload:
+        # Needs a person, not just the API key: the GitHub connection is per user.
+        user = user_from_session(request.cookies.get(SESSION_COOKIE_NAME), db)
+        if not user:
             raise HTTPException(status_code=401, detail="Not authenticated.")
-        from core.auth.models import User
-        user = db.query(User).filter(User.id == payload["sub"]).first()
-        if not user or not user.is_active:
-            raise HTTPException(status_code=401, detail="Account not found or deactivated.")
 
         conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
         if not conn:
@@ -416,6 +381,7 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
 
     abs_extract_dir = os.path.abspath(extract_dir)
     scanned_targets.add(abs_extract_dir)
+    _prune_old_uploads()
     display_name = f"{req.full_name}@{branch}"
     return {"path": extract_dir, "filename": display_name}
 
@@ -518,6 +484,7 @@ async def _run_pr_review(payload: dict) -> None:
         full_name = payload["repository"]["full_name"]
         pr_number = payload["pull_request"]["number"]
         head_ref = payload["pull_request"]["head"]["ref"]
+        head_sha = payload["pull_request"]["head"]["sha"]
     except (KeyError, TypeError):
         print("[!] PR Review webhook: malformed pull_request payload, ignoring.")
         return
@@ -547,8 +514,20 @@ async def _run_pr_review(payload: dict) -> None:
     extract_dir = os.path.join(dest_dir, "codebase")
     os.makedirs(extract_dir, exist_ok=True)
 
+    # Each push to a PR triggers one of these; without the same cap
+    # /api/scan/start enforces, a burst of pushes runs unbounded parallel scans.
+    max_scans = int(os.getenv("DBAS_MAX_SCANS", "3"))
+    if sum(1 for s in scans.values() if s.status == "running") >= max_scans:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        try:
+            gh.post_pr_comment(installation_token, full_name, pr_number, _format_pr_comment(
+                [], scan_failed_reason="the scanner is at maximum concurrent capacity; push again to retry"))
+        except gh.GithubIntegrationError:
+            pass
+        return
+
     try:
-        gh.download_and_extract_repo(installation_token, full_name, head_ref, extract_dir)
+        gh.download_and_extract_repo(installation_token, full_name, head_ref, extract_dir, commit_sha=head_sha)
     except gh.GithubIntegrationError as e:
         shutil.rmtree(dest_dir, ignore_errors=True)
         try:
@@ -1055,7 +1034,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         target_state.status = "completed"
         target_state.progress = 100
         target_state.logs.append("[✓] Nyxel Audit Complete.")
-        await _notify_scan_completed(req.target, scan_id)
+        await _notify_scan_completed(req.codebase_filename or req.target, scan_id)
     except Exception as e:
         target_state.status = "failed"
         target_state.error = str(e)
@@ -1137,7 +1116,34 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
     # nothing is sent to it. Same exemption as SAST: there's no "target" to
     # get domain-ownership or engagement sign-off for.
     is_codebase_target = req.scan_mode in ("SAST", "CONTAINER") or os.path.isdir(req.target)
+
+    # A codebase scan reads every file under its target and reports secrets
+    # it finds -- pointed at "/" or Nyxel's own config/ it would surface the
+    # JWT signing key and GitHub App private key in a scan report. Only
+    # directories this server itself extracted (zip upload / GitHub import)
+    # are valid targets.
+    if req.scan_mode == "SAST" or os.path.isdir(req.target):
+        uploads_root = os.path.realpath(UPLOADS_DIR)
+        if not os.path.realpath(req.target).startswith(uploads_root + os.sep):
+            raise HTTPException(
+                status_code=400,
+                detail="Code Review targets must be an uploaded archive or an imported GitHub repository.")
+        if not os.path.isdir(req.target):
+            raise HTTPException(
+                status_code=404,
+                detail="This upload is no longer on the server (uploads are pruned after "
+                       f"{UPLOAD_RETENTION_DAYS} days). Upload or import it again.")
+
     if not is_codebase_target:
+        from core.target_policy import check_target_host, is_valid_host, TargetPolicyError
+        from core.domain_verification import normalize_hostname as _normalize_hostname
+        if req.scan_mode == "NETWORK" and not is_valid_host(req.target):
+            raise HTTPException(status_code=400, detail="Network scans take a single hostname or IP address.")
+        try:
+            check_target_host(req.target if req.scan_mode == "NETWORK" else _normalize_hostname(req.target))
+        except TargetPolicyError as e:
+            raise HTTPException(status_code=403, detail=str(e))
+
         from core.authorization import (
             load_authorization_file, make_self_declared, make_domain_verified,
             check_target_in_scope, AuthorizationError,
@@ -1191,6 +1197,14 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
                        "(a signed engagement record) or 'confirm_authorized' (a short statement of "
                        "why you're authorized to test this target).",
             )
+
+    # Live state (logs, PoC evidence) for finished scans is kept in memory
+    # for the dashboard, but not forever: reports/history_db.json is the
+    # durable record, and the frontend already treats a missing live state
+    # as "evidence unavailable".
+    finished = [sid for sid, st in scans.items() if st.status not in ("running", "idle")]
+    for sid in finished[:max(0, len(finished) - 200)]:
+        del scans[sid]
 
     scan_id = str(uuid.uuid4())
     scans[scan_id] = ScanState(scan_id=scan_id)
@@ -1651,18 +1665,6 @@ def get_remediation_pdf_report(file: Optional[str] = None):
     return get_latest_report(file=file)
 
 
-@app.get("/api/scan/report/remediation", dependencies=[Depends(verify_api_key)])
-def get_remediation_report():
-    """View remediation roadmap inline as JSON."""
-    target_state = get_current_scan_state()
-    if not target_state.remediation_data:
-        raise HTTPException(
-            status_code=404, detail="No remediation data available. Run a scan first.")
-    from fastapi.responses import JSONResponse
-    return JSONResponse(content=target_state.remediation_data)
-
-
-
 @app.get("/api/system/llm-status", dependencies=[Depends(verify_api_key)])
 def get_llm_status():
     """
@@ -1704,11 +1706,6 @@ def get_system_stats():
             "memory_percent": 0,
             "error": "psutil not installed"
         }
-
-
-class SastTriageRequest(BaseModel):
-    target: str
-    fingerprint: str
 
 
 class FindingSuppressRequest(BaseModel):
@@ -1942,52 +1939,21 @@ def get_supply_chain_findings():
     return {"dependencies": deps}
 
 
-@app.post("/api/sast/triage", dependencies=[Depends(require_scan_write_access)])
-def sast_triage(req: SastTriageRequest):
-    if not os.path.isdir(req.target):
-        raise HTTPException(
-            status_code=400, detail="Target path is not a valid directory.")
-
-    abs_target = os.path.abspath(req.target)
-    # This endpoint writes a JSON file into req.target. Without an allow-list
-    # it's an arbitrary-directory file-write primitive for anyone who can
-    # reach the API. Only allow directories this server has actually scanned.
-    if abs_target not in scanned_targets:
-        raise HTTPException(
-            status_code=403,
-            detail="Target has not been scanned by this server; refusing to write triage state there.")
-
-    triage_file = os.path.join(abs_target, ".dbas_sast_state.json")
-    state_data = {"ignored_fingerprints": []}
-    if os.path.exists(triage_file):
-        try:
-            with open(triage_file, "r") as f:
-                state_data = json.load(f)
-        except Exception:
-            pass
-
-    fingerprints = state_data.get("ignored_fingerprints", [])
-    if req.fingerprint not in fingerprints:
-        fingerprints.append(req.fingerprint)
-        state_data["ignored_fingerprints"] = fingerprints
-        try:
-            with open(triage_file, "w") as f:
-                json.dump(state_data, f, indent=4)
-            return {"message": "Fingerprint ignored successfully.", "ignored_fingerprints": fingerprints}
-        except Exception as e:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to write triage file: {e}")
-    else:
-        return {"message": "Fingerprint is already ignored.", "ignored_fingerprints": fingerprints}
-
-
 def _check_target_was_scanned(target: str):
     """Shared ownership check for the DAST findings-suppression endpoints
-    below -- same rationale as sast_triage's own check: without this, the
-    suppression store is an arbitrary-write primitive for any target
-    string, scanned by this server or not."""
+    below: without this, the suppression store is an arbitrary-write
+    primitive for any target string, scanned by this server or not."""
     abs_dir = os.path.abspath(target) if os.path.isdir(target) else target
-    if abs_dir not in scanned_targets:
+    if abs_dir in scanned_targets:
+        return
+    # scanned_targets is per-process; history_db.json is what survives a
+    # restart, so suppressing a finding from an earlier session still works.
+    try:
+        with open("reports/history_db.json", "r") as f:
+            history_targets = {h.get("target") for h in json.load(f)}
+    except (OSError, ValueError):
+        history_targets = set()
+    if target not in history_targets and abs_dir not in history_targets:
         raise HTTPException(
             status_code=403,
             detail="Target has not been scanned by this server; refusing to write suppression state for it.")
@@ -2027,566 +1993,6 @@ def unsuppress_finding(fingerprint: str, target: str):
     if not removed:
         raise HTTPException(status_code=404, detail="No suppression found for that target/fingerprint.")
     return {"message": "Suppression removed; this finding will be reported again on future scans."}
-
-
-@app.get("/dashboard", response_class=HTMLResponse)
-def get_dashboard():
-    html_content = """<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Nyxel SAST Management Dashboard</title>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --bg: #0b0f19;
-            --sidebar-bg: #0f1524;
-            --card-bg: #141c2f;
-            --text-main: #f3f4f6;
-            --text-muted: #9ca3af;
-            --primary: #6366f1;
-            --primary-glow: rgba(99, 102, 241, 0.15);
-            --accent: #10b981;
-            --accent-glow: rgba(16, 185, 129, 0.15);
-            --warn: #f59e0b;
-            --error: #ef4444;
-            --border: #1e293b;
-        }
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-            font-family: 'Outfit', sans-serif;
-        }
-        body {
-            background-color: var(--bg);
-            color: var(--text-main);
-            display: flex;
-            height: 100vh;
-            overflow: hidden;
-        }
-        .sidebar {
-            width: 260px;
-            background-color: var(--sidebar-bg);
-            border-right: 1px solid var(--border);
-            display: flex;
-            flex-direction: column;
-            padding: 24px;
-        }
-        .logo-section {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin-bottom: 40px;
-        }
-        .logo-icon {
-            width: 32px;
-            height: 32px;
-            background: linear-gradient(135deg, var(--primary), #a855f7);
-            border-radius: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            font-size: 18px;
-            box-shadow: 0 0 15px var(--primary-glow);
-        }
-        .logo-text {
-            font-weight: 700;
-            font-size: 20px;
-            letter-spacing: 0.5px;
-            background: linear-gradient(135deg, #fff, var(--text-muted));
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-        }
-        .nav-menu {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-        .nav-item {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 12px 16px;
-            border-radius: 10px;
-            color: var(--text-muted);
-            text-decoration: none;
-            font-weight: 500;
-            transition: all 0.3s ease;
-            cursor: pointer;
-        }
-        .nav-item:hover, .nav-item.active {
-            color: #fff;
-            background-color: var(--card-bg);
-            box-shadow: inset 3px 0 0 var(--primary);
-        }
-        .main-content {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            overflow-y: auto;
-            padding: 40px;
-        }
-        .header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 32px;
-        }
-        .title-area h1 {
-            font-size: 28px;
-            font-weight: 700;
-            margin-bottom: 6px;
-        }
-        .title-area p {
-            color: var(--text-muted);
-            font-size: 14px;
-        }
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 24px;
-            margin-bottom: 32px;
-        }
-        .stat-card {
-            background-color: var(--card-bg);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 24px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            position: relative;
-            overflow: hidden;
-            transition: transform 0.3s ease;
-        }
-        .stat-card:hover {
-            transform: translateY(-4px);
-        }
-        .stat-label {
-            font-size: 14px;
-            color: var(--text-muted);
-            font-weight: 500;
-        }
-        .stat-value {
-            font-size: 32px;
-            font-weight: 700;
-        }
-        .stat-value.critical { color: var(--error); }
-        .stat-value.high { color: var(--warn); }
-        .stat-value.medium { color: var(--primary); }
-        .stat-value.success { color: var(--accent); }
-        
-        .panel {
-            background-color: var(--card-bg);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 24px;
-            margin-bottom: 32px;
-        }
-        .panel-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 20px;
-        }
-        .panel-title {
-            font-size: 18px;
-            font-weight: 600;
-        }
-        .data-table-container {
-            overflow-x: auto;
-        }
-        .data-table {
-            width: 100%;
-            border-collapse: collapse;
-            text-align: left;
-        }
-        .data-table th {
-            padding: 12px 16px;
-            border-bottom: 1px solid var(--border);
-            color: var(--text-muted);
-            font-size: 13px;
-            font-weight: 600;
-            text-transform: uppercase;
-        }
-        .data-table td {
-            padding: 16px;
-            border-bottom: 1px solid var(--border);
-            font-size: 14px;
-        }
-        .data-table tr:hover {
-            background-color: rgba(255, 255, 255, 0.01);
-        }
-        .severity-badge {
-            display: inline-flex;
-            align-items: center;
-            padding: 4px 10px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-        }
-        .severity-badge.critical { background: rgba(239, 68, 68, 0.15); color: var(--error); }
-        .severity-badge.high { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
-        .severity-badge.medium { background: rgba(99, 102, 241, 0.15); color: #818cf8; }
-        .severity-badge.low { background: rgba(16, 185, 129, 0.15); color: var(--accent); }
-        .severity-badge.info { background: rgba(255, 255, 255, 0.1); color: var(--text-muted); }
-        
-        .btn {
-            background-color: var(--primary);
-            color: #fff;
-            border: none;
-            padding: 10px 20px;
-            border-radius: 8px;
-            font-weight: 500;
-            font-size: 14px;
-            cursor: pointer;
-            transition: all 0.3s ease;
-        }
-        .btn:hover {
-            opacity: 0.9;
-            box-shadow: 0 0 15px var(--primary-glow);
-        }
-        .btn-outline {
-            background: transparent;
-            border: 1px solid var(--border);
-            color: var(--text-main);
-        }
-        .btn-outline:hover {
-            background-color: var(--border);
-        }
-        .btn-sm {
-            padding: 6px 12px;
-            font-size: 12px;
-        }
-        .modal {
-            display: none;
-            position: fixed;
-            top: 0; left: 0;
-            width: 100%; height: 100%;
-            background-color: rgba(11, 15, 25, 0.85);
-            backdrop-filter: blur(8px);
-            align-items: center;
-            justify-content: center;
-            z-index: 1000;
-        }
-        .modal-content {
-            background-color: var(--card-bg);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            width: 850px;
-            max-width: 90%;
-            max-height: 85vh;
-            padding: 32px;
-            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
-            display: flex;
-            flex-direction: column;
-            gap: 20px;
-            overflow-y: auto;
-        }
-        .modal-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid var(--border);
-            padding-bottom: 16px;
-        }
-        .modal-title {
-            font-size: 20px;
-            font-weight: 600;
-        }
-        .close-btn {
-            font-size: 24px;
-            cursor: pointer;
-            color: var(--text-muted);
-            transition: color 0.2s;
-        }
-        .close-btn:hover {
-            color: #fff;
-        }
-    </style>
-</head>
-<body>
-    <div class="sidebar">
-        <div class="logo-section">
-            <div class="logo-icon">N</div>
-            <div class="logo-text">Nyxel SAST</div>
-        </div>
-        <div class="nav-menu">
-            <div id="nav-history" class="nav-item active" onclick="switchTab('history')">Scan History</div>
-            <div id="nav-ignored" class="nav-item" onclick="switchTab('ignored')">Triage Settings</div>
-        </div>
-    </div>
-    
-    <div class="main-content">
-        <div class="header">
-            <div class="title-area">
-                <h1 id="view-title">Scan Auditing Center</h1>
-                <p id="view-subtitle">Review historical vulnerability analysis runs and configure ignored findings</p>
-            </div>
-            <button class="btn" onclick="triggerNewScan()">Run New Codebase Scan</button>
-        </div>
-        
-        <div class="stats-grid">
-            <div class="stat-card">
-                <div class="stat-label">Total Audits</div>
-                <div class="stat-value" id="stat-total-scans">0</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-label">Critical Findings</div>
-                <div class="stat-value critical" id="stat-critical">0</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-label">High Findings</div>
-                <div class="stat-value warn" id="stat-high">0</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-label">Medium & Low</div>
-                <div class="stat-value medium" id="stat-medium-low">0</div>
-            </div>
-        </div>
-        
-        <!-- Tab 1: Scan History -->
-        <div id="tab-history" class="panel">
-            <div class="panel-header">
-                <div class="panel-title">Historical Scan Pipeline Runs</div>
-            </div>
-            <div class="data-table-container">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Run Timestamp</th>
-                            <th>Target Scope</th>
-                            <th>Operator</th>
-                            <th>Critical</th>
-                            <th>High</th>
-                            <th>Medium/Low</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody id="history-table-body">
-                        <!-- Filled by JS -->
-                    </tbody>
-                </table>
-            </div>
-        </div>
-        
-        <!-- Tab 2: Ignored/Triage Settings -->
-        <div id="tab-ignored" class="panel" style="display:none;">
-            <div class="panel-header">
-                <div class="panel-title">Triaged & Ignored Findings</div>
-            </div>
-            <div class="data-table-container">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Triage Guidelines</th>
-                        </tr>
-                    </thead>
-                    <tbody id="ignored-table-body">
-                        <tr>
-                            <td style="color:var(--text-muted); line-height: 1.6;">
-                                Triaged and ignored findings are written inside each project's codebase root folder in the <code>.dbas_sast_state.json</code> file.
-                                <br><br>
-                                To exclude false-positives or accepted risks, copy a finding fingerprint from the Run details view, or run:
-                                <br>
-                                <code style="display:block; background:#1b243b; padding:12px; border-radius:8px; margin-top:8px; color:#818cf8;">python DBAS_Engine/cli.py --target [codebase_path] --sast-ignore [fingerprint]</code>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-    
-    <!-- Run Modal -->
-    <div id="run-modal" class="modal" onclick="closeModal(event)">
-        <div class="modal-content" onclick="event.stopPropagation()">
-            <div class="modal-header">
-                <div class="modal-title" id="modal-title">Scan Run Details</div>
-                <span class="close-btn" onclick="hideModal()">&times;</span>
-            </div>
-            <div class="data-table-container">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Finding</th>
-                            <th>Severity</th>
-                            <th>Category</th>
-                            <th>Details</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody id="modal-table-body">
-                        <!-- Filled by JS -->
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-    
-    <script>
-        let scanHistory = [];
-        
-        async function fetchHistory() {
-            try {
-                const r = await fetch('/api/scan/history');
-                scanHistory = await r.json();
-                
-                // Calculate metrics
-                document.getElementById('stat-total-scans').innerText = scanHistory.length;
-                let critical = 0, high = 0, medLow = 0;
-                scanHistory.forEach(s => {
-                    (s.findings || []).forEach(f => {
-                        const sev = f.severity.toUpperCase();
-                        if (sev === 'CRITICAL') critical++;
-                        else if (sev === 'HIGH') high++;
-                        else medLow++;
-                    });
-                });
-                document.getElementById('stat-critical').innerText = critical;
-                document.getElementById('stat-high').innerText = high;
-                document.getElementById('stat-medium-low').innerText = medLow;
-                
-                renderHistory();
-            } catch(e) {
-                console.error(e);
-            }
-        }
-        
-        function renderHistory() {
-            const tbody = document.getElementById('history-table-body');
-            tbody.innerHTML = '';
-            if (scanHistory.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:24px;">No scan runs recorded. Run scans via the CLI or click the scan button above.</td></tr>';
-                return;
-            }
-            scanHistory.forEach(s => {
-                let crit = 0, high = 0, medLow = 0;
-                (s.findings || []).forEach(f => {
-                    const sev = f.severity.toUpperCase();
-                    if (sev === 'CRITICAL') crit++;
-                    else if (sev === 'HIGH') high++;
-                    else medLow++;
-                });
-                
-                const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td>\${s.timestamp}</td>
-                    <td><code style="background:#1e293b; padding:2px 6px; border-radius:4px;">\${s.target}</code></td>
-                    <td>\${s.operator}</td>
-                    <td><span class="severity-badge critical">\${crit}</span></td>
-                    <td><span class="severity-badge high">\${high}</span></td>
-                    <td><span class="severity-badge medium">\${medLow}</span></td>
-                    <td><button class="btn btn-outline btn-sm" onclick="showRunDetails('\${s.scan_id}')">View Details</button></td>
-                `;
-                tbody.appendChild(tr);
-            });
-        }
-        
-        function showRunDetails(scanId) {
-            const s = scanHistory.find(item => item.scan_id === scanId);
-            if (!s) return;
-            
-            document.getElementById('modal-title').innerText = `Scan Run Details - \${s.timestamp}`;
-            const tbody = document.getElementById('modal-table-body');
-            tbody.innerHTML = '';
-            
-            if (!s.findings || s.findings.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:24px;">No findings reported. Codebase is secure!</td></tr>';
-            } else {
-                s.findings.forEach(f => {
-                    const tr = document.createElement('tr');
-                    // Fingerprint placeholder for frontend triage
-                    const fingerprint = btoa(f.name + ":" + f.severity).slice(0, 16).toLowerCase();
-                    tr.innerHTML = `
-                        <td><strong>\${f.name}</strong></td>
-                        <td><span class="severity-badge \${f.severity.toLowerCase()}">\text{\${f.severity}}</span></td>
-                        <td>\${f.module}</td>
-                        <td>
-                            <div style="font-size:12px; color:var(--text-muted); max-width:320px; overflow:hidden; text-overflow:ellipsis;">\&bull; CWE/CVE: \${f.cwe || 'N/A'}<br>\&bull; \${f.description}</div>
-                        </td>
-                        <td>
-                            <button class="btn btn-outline btn-sm" onclick="ignoreFinding('\${s.target}', '\${fingerprint}')">Triage Ignore</button>
-                        </td>
-                    `;
-                    tbody.appendChild(tr);
-                });
-            }
-            document.getElementById('run-modal').style.display = 'flex';
-        }
-        
-        async function ignoreFinding(target, fingerprint) {
-            if(!confirm('Are you sure you want to ignore this finding fingerprint? It will be skipped in future codebase scans.')) return;
-            try {
-                const r = await fetch('/api/sast/triage', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ target: target, fingerprint: fingerprint })
-                });
-                if(r.ok) {
-                    alert('Fingerprint triaged successfully.');
-                    hideModal();
-                    fetchHistory();
-                } else {
-                    const res = await r.json();
-                    alert('Triage failed: ' + res.detail);
-                }
-            } catch(e) {
-                alert('Triage post request error: ' + e);
-            }
-        }
-        
-        function hideModal() {
-            document.getElementById('run-modal').style.display = 'none';
-        }
-        
-        function closeModal(e) {
-            if (e.target === document.getElementById('run-modal')) hideModal();
-        }
-        
-        function switchTab(tab) {
-            document.getElementById('nav-history').classList.remove('active');
-            document.getElementById('nav-ignored').classList.remove('active');
-            
-            document.getElementById('tab-history').style.display = 'none';
-            document.getElementById('tab-ignored').style.display = 'none';
-            
-            if (tab === 'history') {
-                document.getElementById('nav-history').classList.add('active');
-                document.getElementById('tab-history').style.display = 'block';
-                document.getElementById('view-title').innerText = 'Scan Auditing Center';
-            } else {
-                document.getElementById('nav-ignored').classList.add('active');
-                document.getElementById('tab-ignored').style.display = 'block';
-                document.getElementById('view-title').innerText = 'Triage Settings';
-            }
-        }
-        
-        function triggerNewScan() {
-            const target = prompt("Enter codebase absolute directory path to scan:", "/Users/James/Downloads/Nyxel_2");
-            if (!target) return;
-            fetch('/api/scan/start', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ target: target, modules: ["all"] })
-            }).then(r => {
-                if(r.ok) {
-                    alert('Scan task started in background successfully. Check status telemetry.');
-                    setTimeout(fetchHistory, 3000);
-                } else {
-                    alert('Scan start failed.');
-                }
-            });
-        }
-        
-        window.onload = fetchHistory;
-    </script>
-</body>
-</html>"""
-    return HTMLResponse(content=html_content, status_code=200)
 
 
 # Serve built React frontend if available

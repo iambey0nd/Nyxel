@@ -80,11 +80,13 @@ internet access, same as before.
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import tarfile
 import time
 import uuid
 from typing import Optional
+from urllib.parse import quote
 
 import jwt
 import requests
@@ -243,7 +245,14 @@ def list_repos(installation_token: str, max_repos: int = 200) -> list:
     ]
 
 
-def download_and_extract_repo(installation_token: str, full_name: str, branch: str, extract_dir: str) -> None:
+_FULL_NAME_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+_MAX_TARBALL_BYTES = 150 * 1024 * 1024
+_MAX_EXTRACTED_BYTES = int(os.getenv("DBAS_MAX_EXTRACTED_MB", "1024")) * 1024 * 1024
+_MAX_ARCHIVE_FILES = 100_000
+
+
+def download_and_extract_repo(installation_token: str, full_name: str, branch: str, extract_dir: str,
+                              commit_sha: Optional[str] = None) -> None:
     """
     Downloads {owner}/{repo}@{branch} as a tarball via GitHub's codeload
     service (no `git` binary dependency) and extracts it into extract_dir,
@@ -255,7 +264,18 @@ def download_and_extract_repo(installation_token: str, full_name: str, branch: s
     resolved path would land outside extract_dir is rejected rather than
     silently skipped.
     """
-    url = f"https://codeload.github.com/{full_name}/tar.gz/refs/heads/{branch}"
+    # commit_sha pins an exact commit: a fork PR's head branch lives in the
+    # fork, so "refs/heads/<branch>" on the base repo is a different branch
+    # (or none at all), while the head commit itself is reachable by SHA.
+    if not _FULL_NAME_RE.match(full_name):
+        raise GithubIntegrationError(f"'{full_name}' is not a valid owner/repository name.")
+    if commit_sha:
+        if not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+            raise GithubIntegrationError("Invalid commit SHA.")
+        ref_path = commit_sha
+    else:
+        ref_path = "refs/heads/" + quote(branch, safe="/")
+    url = f"https://codeload.github.com/{full_name}/tar.gz/{ref_path}"
     headers = {"Authorization": f"Bearer {installation_token}"}
 
     tmp_tarball = os.path.join(extract_dir, f".import-{uuid.uuid4().hex}.tar.gz")
@@ -267,13 +287,23 @@ def download_and_extract_repo(installation_token: str, full_name: str, branch: s
                     f"and that this installation still has access to it."
                 )
             resp.raise_for_status()
+            downloaded = 0
             with open(tmp_tarball, "wb") as f:
                 for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                    downloaded += len(chunk)
+                    if downloaded > _MAX_TARBALL_BYTES:
+                        raise GithubIntegrationError(
+                            f"{full_name} is larger than {_MAX_TARBALL_BYTES // (1024 * 1024)}MB compressed.")
                     f.write(chunk)
 
         abs_extract_dir = os.path.abspath(extract_dir)
         with tarfile.open(tmp_tarball, "r:gz") as tf:
             members = tf.getmembers()
+            if len(members) > _MAX_ARCHIVE_FILES:
+                raise GithubIntegrationError(f"{full_name} has more than {_MAX_ARCHIVE_FILES} files.")
+            if sum(m.size for m in members if m.isfile()) > _MAX_EXTRACTED_BYTES:
+                raise GithubIntegrationError(
+                    f"{full_name} expands to more than {_MAX_EXTRACTED_BYTES // (1024 * 1024)}MB.")
             for member in members:
                 member_path = os.path.abspath(os.path.join(extract_dir, member.name))
                 if member_path != abs_extract_dir and not member_path.startswith(abs_extract_dir + os.sep):

@@ -68,9 +68,26 @@ def send(integration_type: str, url: str, target: str, scan_id: str, summary: di
     recording that on the integration row (last_status/last_error) rather
     than this function silently swallowing it, so a broken webhook is
     visible in the Integrations page instead of just quietly never firing."""
+    check_destination(url)
     payload = build_payload(integration_type, target, scan_id, summary, dashboard_url)
     try:
-        resp = requests.post(url, json=payload, timeout=_REQUEST_TIMEOUT)
+        # No redirects: a 3xx to an internal address would bypass check_destination.
+        resp = requests.post(url, json=payload, timeout=_REQUEST_TIMEOUT, allow_redirects=False)
         resp.raise_for_status()
     except requests.RequestException as e:
+        raise NotificationError(str(e))
+
+
+def check_destination(url: str) -> None:
+    """Webhook URLs are user-supplied and POSTed to from the server, so they
+    get the same destination policy as scan targets (core/target_policy.py):
+    no link-local/metadata, and no internal addresses unless allowed."""
+    from urllib.parse import urlparse
+    from core.target_policy import check_target_host, TargetPolicyError
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise NotificationError("Webhook URL must be an http(s) URL with a host.")
+    try:
+        check_target_host(parsed.hostname)
+    except TargetPolicyError as e:
         raise NotificationError(str(e))

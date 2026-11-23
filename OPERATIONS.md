@@ -8,15 +8,27 @@ I do when X breaks."
 
 ## Starting / stopping
 
-Backend: `python3 DBAS_Engine/server.py` (serves on `0.0.0.0:8000`).
-Frontend: `npm --prefix DBAS_FRONTEND run dev` (dev) or serve
-`DBAS_FRONTEND/dist/` (prebuilt production bundle) behind a reverse proxy.
+Local install: `./run_nyxel.sh` (Postgres + backend on `127.0.0.1:8000` +
+Vite dev dashboard on `:8443`).
 
-Required running alongside it: Postgres, reachable at `DBAS_DATABASE_URL`
-(see `docker-compose.dev.yml` for a local instance). Scan execution itself
-does **not** depend on Postgres — only `/api/auth/*` and `/api/team/*`
-(login, invites, roles) do. If Postgres is down, scans still run; logging
-in and team management don't.
+Server deployment: build the dashboard once (`npm --prefix DBAS_FRONTEND
+run build`), then run only the backend — `server.py` serves the built
+`DBAS_FRONTEND/dist/` itself, so the API and dashboard share one origin
+on port 8000:
+
+    cd DBAS_Engine && ../.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000
+
+Put a TLS-terminating reverse proxy (nginx, Caddy) in front of it. Rebuild
+`dist/` whenever frontend code changes — the backend serves whatever is
+in that folder.
+
+Required alongside it: Postgres, reachable at `DBAS_DATABASE_URL`. Logging
+in needs it; without it only `X-API-Key` callers can use the API.
+
+On first start with no accounts, the server prints a one-time **setup
+token** to the console. Creating the first (admin) account in the
+dashboard requires it, so nobody who reaches a fresh instance before you
+can claim it. Set `DBAS_SETUP_TOKEN` to choose it yourself instead.
 
 ## Health check
 
@@ -141,12 +153,35 @@ Scan execution is unaffected (see "Starting / stopping" above). Only
 login, invites, and role management will 401/500 until it's back. No
 action needed on the scanning side.
 
+## Deployment settings
+
+| Variable | Purpose | Default |
+| :--- | :--- | :--- |
+| `DBAS_API_KEY` | Key for automation/CLI callers, sent as an `X-API-Key` header. Bypasses roles — never put it in the frontend build. | unset (session login only) |
+| `DBAS_JWT_SECRET` | Session signing key. Set it explicitly on servers. | generated into `config/.jwt_signing_key` |
+| `DBAS_DATABASE_URL` | Auth database. | local dev Postgres |
+| `DBAS_POSTGRES_PASSWORD` | Password for the compose Postgres. Only applies when its data volume is first created. | `dbas_dev_password` |
+| `DBAS_ALLOW_INTERNAL_TARGETS` | Allow scanning loopback/private networks. **Leave unset on a hosted server.** Link-local / cloud metadata is always refused. | unset (`run_nyxel.sh` sets it) |
+| `DBAS_COOKIE_SECURE` | Force the session cookie's Secure flag on/off. | on when the request arrived over HTTPS |
+| `GITHUB_ALLOWED_ACCOUNTS` | Comma-separated GitHub accounts/orgs whose App installations may be connected. | unset (any) |
+| `DBAS_UPLOAD_RETENTION_DAYS` | Days uploaded codebases are kept for re-scans (0 = forever). | `30` |
+| `DBAS_MAX_EXTRACTED_MB` | Max size an uploaded/imported archive may expand to. | `1024` |
+| `DBAS_MAX_SCANS` | Concurrent scan cap (also applies to PR-review webhooks). | `3` |
+| `FORWARDED_ALLOW_IPS` | uvicorn: proxies trusted for `X-Forwarded-For`/`-Proto`. Correct client IPs matter for login rate limiting and the Secure cookie flag. | `127.0.0.1` (a proxy on the same host) |
+
 ## Security posture notes (read before exposing this past localhost)
 
-- `DBAS_API_KEY` unset means every API endpoint is unauthenticated for
-  CLI/automation callers specifically — a logged-in user session still
-  goes through the real per-user auth/RBAC system regardless. Set it
-  before any non-localhost deployment.
+- Every API route requires a logged-in session or the `X-API-Key`
+  header; there is no unauthenticated mode.
+- Scan targets are restricted at `/api/scan/start`
+  (`core/target_policy.py`): no internal addresses unless
+  `DBAS_ALLOW_INTERNAL_TARGETS` is set, never link-local/metadata, and
+  Code Review only on server-extracted uploads. This is checked once at
+  scan start; a hosted deployment should also block internal egress at
+  the network/firewall level (DNS rebinding, redirects mid-crawl).
+- Make the GitHub App private ("Only on this account" in its GitHub
+  settings) or set `GITHUB_ALLOWED_ACCOUNTS`. Otherwise a user could
+  connect another organization's installation of the same App.
 - Scan reports contain plaintext operator-supplied secrets by design
   (see "Backing up" above) — the reports directory and every file in it
   are locked to owner-only permissions; don't loosen them.
@@ -154,3 +189,8 @@ action needed on the scanning side.
   (`require_scan_write_access` in `server.py`) — `viewer` genuinely
   cannot start/stop scans or suppress findings via the API, not just
   via the UI being hidden.
+- Logging out revokes that session server-side; changing a password ends
+  every other session for that account.
+- State is single-process: live scan state is in memory and history is a
+  JSON file. Run exactly one backend process; a restart drops scans that
+  were in progress.

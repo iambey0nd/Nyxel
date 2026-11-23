@@ -139,6 +139,14 @@ class ContainerScannerModule(BaseModule):
     def run(self) -> Dict[str, Any]:
         print(f"    [Container Scanner] Scanning image: {self.target}")
 
+        # self.target becomes a trivy argv element -- a leading "-" would be
+        # parsed as a trivy option rather than an image reference.
+        if not self.target or self.target.startswith("-") or any(c.isspace() for c in self.target):
+            msg = f"'{self.target}' is not a valid image reference; nothing was scanned."
+            print(f"    [!] {msg}")
+            self.results["message"] = msg
+            return self.results
+
         if not self._check_trivy_installed():
             msg = (
                 "trivy is not installed or not runnable — Container Scanner cannot audit OS-level "

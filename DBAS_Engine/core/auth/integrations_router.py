@@ -52,8 +52,10 @@ def create_integration(
     db: Session = Depends(get_db),
 ):
     _validate(req.type, req.min_severity)
-    if not req.url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="url must start with http:// or https://")
+    try:
+        notifications.check_destination(req.url.strip())
+    except notifications.NotificationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     integration = NotificationIntegration(
         user_id=user.id, type=req.type, name=req.name.strip() or req.type.capitalize(),
         url=req.url.strip(), min_severity=req.min_severity,

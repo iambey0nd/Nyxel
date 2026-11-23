@@ -23,12 +23,6 @@ import type {
   SystemStats,
 } from './types'
 
-// The backend enforces DBAS_API_KEY once that env var is set server-side
-// (see DBAS_Engine/server.py's verify_api_key). Configure the matching key
-// here at build time via VITE_DBAS_API_KEY; unset means the backend also has
-// no key configured, and requests go out exactly as before (dev mode).
-const API_KEY: string = (import.meta as any).env?.VITE_DBAS_API_KEY || ''
-
 class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -40,7 +34,6 @@ class ApiError extends Error {
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {})
   headers.set('Content-Type', 'application/json')
-  if (API_KEY) headers.set('X-API-Key', API_KEY)
 
   // The auth session lives in an httpOnly cookie (see core/auth/router.py) —
   // without this, the browser won't send it, and every request would look
@@ -57,15 +50,6 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(res.status, detail)
   }
   return res.json()
-}
-
-// For direct navigation / <iframe src> / window.open PDF downloads, which
-// can't carry a custom header — the backend also accepts the key as an
-// `api_key` query param for exactly this reason.
-export function withApiKey(url: string): string {
-  if (!API_KEY) return url
-  const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}api_key=${encodeURIComponent(API_KEY)}`
 }
 
 export const api = {
@@ -128,11 +112,9 @@ export const api = {
   // Content-Type: application/json (the browser needs to set its own
   // multipart boundary for FormData).
   uploadCodebase: async (file: File): Promise<{ path: string; filename: string }> => {
-    const headers = new Headers()
-    if (API_KEY) headers.set('X-API-Key', API_KEY)
     const form = new FormData()
     form.append('file', file)
-    const res = await fetch('/api/scan/upload-codebase', { method: 'POST', body: form, headers, credentials: 'include' })
+    const res = await fetch('/api/scan/upload-codebase', { method: 'POST', body: form, credentials: 'include' })
     if (!res.ok) {
       let detail = res.statusText
       try {
@@ -152,10 +134,10 @@ export const api = {
   getPocReport: (scanId?: string) =>
     apiFetch<PocReport>(`/api/scan/report/poc${scanId ? `?scan_id=${scanId}` : ''}`),
 
-  reportPdfUrl: (file?: string) => withApiKey(`/api/scan/report/latest${file ? `?file=${file}` : ''}`),
-  pocPdfUrl: (file?: string) => withApiKey(`/api/scan/report/poc/pdf${file ? `?file=${file}` : ''}`),
+  reportPdfUrl: (file?: string) => `/api/scan/report/latest${file ? `?file=${encodeURIComponent(file)}` : ''}`,
+  pocPdfUrl: (file?: string) => `/api/scan/report/poc/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
   remediationPdfUrl: (file?: string) =>
-    withApiKey(`/api/scan/report/remediation/pdf${file ? `?file=${file}` : ''}`),
+    `/api/scan/report/remediation/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
 
   // ── Auth ──────────────────────────────────────────────────────────────
   setupRequired: () => apiFetch<{ setup_required: boolean }>('/api/auth/setup-required'),
@@ -165,10 +147,10 @@ export const api = {
   login: (email: string, password: string) =>
     apiFetch<AuthUser>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
 
-  register: (email: string, name: string, password: string, inviteToken?: string) =>
+  register: (email: string, name: string, password: string, inviteToken?: string, setupToken?: string) =>
     apiFetch<AuthUser>('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email, name, password, invite_token: inviteToken || '' }),
+      body: JSON.stringify({ email, name, password, invite_token: inviteToken || '', setup_token: setupToken || '' }),
     }),
 
   logout: () => apiFetch<{ message: string }>('/api/auth/logout', { method: 'POST' }),

@@ -158,6 +158,16 @@ class NetworkScannerModule(BaseModule):
     def run(self) -> Dict[str, Any]:
         print(f"    [Network Scanner] Scanning host: {self.target}")
 
+        # self.target becomes an nmap argv element; anything that isn't a
+        # plain host (e.g. "--script=/path/x.nse") would be parsed as an
+        # nmap option and can execute arbitrary code.
+        from core.target_policy import is_valid_host
+        if not is_valid_host(self.target):
+            msg = f"'{self.target}' is not a valid hostname or IP address; nothing was scanned."
+            print(f"    [!] {msg}")
+            self.results["message"] = msg
+            return self.results
+
         if not self._check_nmap_installed():
             msg = (
                 "nmap is not installed or not runnable -- Network Scanner cannot audit open ports "

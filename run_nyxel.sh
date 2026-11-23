@@ -30,6 +30,10 @@ if [ -f "$SECRETS_FILE" ]; then
     set +a
 fi
 
+# Local install: scanning apps on localhost/your LAN is the normal use case.
+# A hosted deployment must NOT set this (see core/target_policy.py).
+export DBAS_ALLOW_INTERNAL_TARGETS="${DBAS_ALLOW_INTERNAL_TARGETS:-1}"
+
 # ── Advanced mode: args given -> run a scan via cli.py directly ────────────
 if [ "$#" -gt 0 ]; then
     cd "$ENGINE_DIR"

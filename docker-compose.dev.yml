@@ -15,10 +15,13 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: dbas
-      POSTGRES_PASSWORD: dbas_dev_password
+      POSTGRES_PASSWORD: ${DBAS_POSTGRES_PASSWORD:-dbas_dev_password}
       POSTGRES_DB: dbas
     ports:
-      - "5433:5432"  # non-default host port so it doesn't collide with a local Postgres install
+      # Loopback only: the dev password is public, so the port must never be
+      # reachable from other machines. Non-default port avoids colliding
+      # with a local Postgres install.
+      - "127.0.0.1:5433:5432"
     volumes:
       - dbas_postgres_data:/var/lib/postgresql/data
     healthcheck:

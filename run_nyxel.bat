@@ -23,23 +23,27 @@ cd /d "%FRONTEND_DIR%"
 call npm run build
 
 :: 3. Auto-initialize Python virtual environment if missing
-if not exist "%BASE_DIR%venv" (
+if not exist "%BASE_DIR%.venv" (
     echo [*] Python virtual environment not found. Initializing...
     cd /d "%BASE_DIR%"
-    python -m venv venv
+    python -m venv .venv
     echo [*] Upgrading pip...
-    call "%BASE_DIR%venv\Scripts\pip" install --upgrade pip
+    call "%BASE_DIR%.venv\Scripts\pip" install --upgrade pip
     echo [*] Installing Nyxel engine dependencies from requirements.txt...
-    call "%BASE_DIR%venv\Scripts\pip" install -r "%BASE_DIR%requirements.txt"
+    call "%BASE_DIR%.venv\Scripts\pip" install -r "%BASE_DIR%requirements.txt"
 )
 
 :: 4. Open browser tab to the localhost port
 echo [*] Opening Nyxel Dashboard at http://localhost:8000...
 start http://localhost:8000
 
+:: Local install: scanning localhost/LAN apps is the normal use case.
+:: A hosted deployment must NOT set this (see DBAS_Engine\core\target_policy.py).
+if not defined DBAS_ALLOW_INTERNAL_TARGETS set "DBAS_ALLOW_INTERNAL_TARGETS=1"
+
 :: 5. Boot FastAPI Backend
 echo [*] Launching combined server...
 cd /d "%ENGINE_DIR%"
-call "%BASE_DIR%venv\Scripts\python" server.py
+call "%BASE_DIR%.venv\Scripts\python" server.py
 
 endlocal

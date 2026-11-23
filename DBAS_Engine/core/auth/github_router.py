@@ -4,6 +4,7 @@ GitHub App install/uninstall + repo listing API.
 See core/github_integration.py's module docstring for the GitHub App
 registration steps an operator needs to do themselves before this works.
 """
+import hmac
 import os
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
@@ -18,9 +19,16 @@ from ..rate_limit import limiter
 router = APIRouter()
 
 _STATE_COOKIE_NAME = "dbas_github_install_state"
-# Mirrors router.py's own cookie-security posture: Secure only when
-# DBAS_API_KEY signals a real (non-local-dev) deployment.
-_COOKIE_SECURE = bool(os.getenv("DBAS_API_KEY", ""))
+
+
+def _allowed_accounts() -> set:
+    """GitHub account/org logins whose installations may be connected. An
+    installation_id arrives as a plain query parameter and the App's own
+    credentials can look up ANY installation of this App, so without this
+    (or the App being private to one account on GitHub's side) a user could
+    connect another organization's installation and import its repos."""
+    raw = os.getenv("GITHUB_ALLOWED_ACCOUNTS", "")
+    return {a.strip().lower() for a in raw.split(",") if a.strip()}
 
 # Where the browser lands after /callback finishes -- the Settings page
 # reads the query params to show a success/error toast.
@@ -43,7 +51,8 @@ def github_status(user: User = Depends(get_current_user), db: Session = Depends(
 
 
 @router.get("/api/integrations/github/install-url")
-def github_install_url(response: Response, _: User = Depends(require_role("admin", "analyst"))):
+def github_install_url(request: Request, response: Response, _: User = Depends(require_role("admin", "analyst"))):
+    from .router import _cookie_secure
     if not gh.is_configured():
         raise HTTPException(
             status_code=400,
@@ -52,7 +61,7 @@ def github_install_url(response: Response, _: User = Depends(require_role("admin
         )
     state = gh.generate_state()
     response.set_cookie(
-        key=_STATE_COOKIE_NAME, value=state, httponly=True, secure=_COOKIE_SECURE,
+        key=_STATE_COOKIE_NAME, value=state, httponly=True, secure=_cookie_secure(request),
         samesite="lax", max_age=600,  # 10 minutes is plenty for the install round trip
     )
     return {"install_url": gh.build_install_url(state)}
@@ -64,7 +73,7 @@ def github_callback(
     installation_id: str = "",
     setup_action: str = "",
     state: str = "",
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
     """
@@ -83,14 +92,15 @@ def github_callback(
     if not installation_id:
         return _redirect("github=error&reason=missing_installation_id")
 
+    conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
+
     expected_state = request.cookies.get(_STATE_COOKIE_NAME)
-    # setup_action=install always carries state (we set it building the
-    # install URL); setup_action=update (the user re-opened GitHub's own
-    # "configure installation" page and changed repo access, unprompted by
-    # Nyxel) has no Nyxel-issued state to check against, since that flow
-    # didn't start from our install-url click. Only enforce state when we
-    # actually expect it.
-    if setup_action == "install" and (not expected_state or state != expected_state):
+    state_ok = bool(expected_state) and hmac.compare_digest(state, expected_state)
+    # Re-configuring repo access from GitHub's own settings page carries no
+    # Nyxel-issued state. That's only acceptable for the installation this
+    # user already connected (its details are refreshed below).
+    same_installation_update = setup_action == "update" and conn and conn.installation_id == installation_id
+    if not (state_ok or same_installation_update):
         return _redirect("github=error&reason=state_mismatch")
 
     try:
@@ -98,7 +108,10 @@ def github_callback(
     except gh.GithubIntegrationError:
         return _redirect("github=error&reason=installation_lookup_failed")
 
-    conn = db.query(GithubConnection).filter(GithubConnection.user_id == user.id).first()
+    allowed = _allowed_accounts()
+    if allowed and (details.get("account_login") or "").lower() not in allowed:
+        return _redirect("github=error&reason=account_not_allowed")
+
     if conn:
         conn.installation_id = installation_id
         conn.account_login = details["account_login"]
