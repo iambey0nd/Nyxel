@@ -112,7 +112,7 @@ export function TeamPage() {
               </div>
             )}
             <p className="text-xs text-text-muted">
-              Nyxel doesn't send email yet — copy this link and share it with your teammate directly.
+              If email is set up on the server, the invite was emailed too. You can also copy this link and send it yourself.
             </p>
           </CardBody>
         </Card>

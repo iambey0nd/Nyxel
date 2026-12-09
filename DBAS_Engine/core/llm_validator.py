@@ -35,23 +35,45 @@ class LLMValidator:
     OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434"
     GROQ_DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 
+    VERDICTS = ("CONFIRMED", "FALSE_POSITIVE", "NEEDS_FOLLOW_UP")
+    SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
+
     SYSTEM_PROMPT = (
-        "You are a senior penetration tester performing quality review on findings "
-        "produced by an automated scanner (Nyxel). For each finding you are given: "
-        "the vulnerability class, the reported severity, the specific evidence/metric "
-        "the scanner recorded, and the exact request that was sent to produce that "
-        "evidence (for a SAST-style finding this is a file location and code snippet "
-        "instead of an HTTP request -- the 'method' field tells you which). "
-        "Judge ONLY from the evidence given whether this is a genuine, exploitable "
-        "issue or a false positive (e.g. a generic/default response, a condition "
-        "that doesn't actually indicate a bypass, or evidence too weak to support "
-        "the claim). Do not assume facts not present in the evidence. "
-        "Respond with ONLY a single JSON object and nothing else -- no prose before "
-        "or after it, no markdown fences: "
-        '{"verdict": "CONFIRMED" | "FALSE_POSITIVE" | "UNCERTAIN", '
+        "You are a senior penetration tester reviewing findings from an automated "
+        "scanner (Nyxel) before they go into a client report. For each finding you "
+        "get the vulnerability class, the scanner's severity, the evidence it "
+        "recorded, and the exact request that produced that evidence (for a "
+        "static-analysis finding, a file location and code snippet instead; the "
+        "'method' field says which). Judge only from that evidence; do not assume "
+        "facts that aren't in it.\n\n"
+        "Close the finding in exactly one of three states:\n"
+        "- CONFIRMED: the evidence itself demonstrates the issue (a working "
+        "payload and its effect, or for code, attacker input reaching a dangerous "
+        "sink with nothing in between).\n"
+        "- FALSE_POSITIVE: only when you can name the specific thing that makes "
+        "it safe and point to where the evidence shows it, e.g. 'the payload is "
+        "HTML-encoded in the response body' or 'the query is parameterized on "
+        "line 42'. Put that in blocking_control. 'Looks generic' or 'probably "
+        "fine' is not enough.\n"
+        "- NEEDS_FOLLOW_UP: plausible, but neither proven nor ruled out by this "
+        "evidence. This is a normal, honest outcome; use it rather than guessing "
+        "either way.\n\n"
+        "Then calibrate severity. Rate the weakness the evidence proves, not the "
+        "worst case it might lead to. Critical: unauthenticated code execution, "
+        "full authentication bypass, or mass access to other users' data, with "
+        "evidence. High: serious impact needing little more than a normal account "
+        "or one plausible condition (e.g. account takeover, stored XSS reaching "
+        "other users, SQL injection behind login). Medium: real but limited or "
+        "conditional impact. Low: hardening gaps with minor direct impact. Info: "
+        "observations with no direct security impact. Lower the rating for each "
+        "assumption the impact depends on that the evidence doesn't show.\n\n"
+        "Respond with only one JSON object, no prose and no markdown fences:\n"
+        '{"verdict": "CONFIRMED" | "FALSE_POSITIVE" | "NEEDS_FOLLOW_UP", '
         '"reasoning": "<one to three sentences citing the specific evidence>", '
-        '"next_step": "<one concrete step to further exploit or prove impact, '
-        'or empty string if FALSE_POSITIVE>"}'
+        '"blocking_control": "<for FALSE_POSITIVE: the control and where the evidence shows it; else empty>", '
+        '"suggested_severity": "Critical" | "High" | "Medium" | "Low" | "Info", '
+        '"severity_rationale": "<one sentence>", '
+        '"next_step": "<one concrete step to prove impact or settle the question; empty for FALSE_POSITIVE>"}'
     )
 
     def __init__(self, provider="anthropic", api_key=None, model="claude-sonnet-5",
@@ -83,7 +105,10 @@ class LLMValidator:
     def _call_anthropic(self, user_content):
         payload = {
             "model": self.model,
-            "max_tokens": 400,
+            # Current Claude models think before answering by default, and
+            # those tokens count against max_tokens: 400 could end the
+            # response before the JSON verdict was written.
+            "max_tokens": 4000,
             "system": self.SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": user_content}],
         }
@@ -94,7 +119,12 @@ class LLMValidator:
         }
         resp = requests.post(self.base_url, headers=headers, json=payload, timeout=self.timeout)
         resp.raise_for_status()
-        return resp.json()["content"][0]["text"].strip()
+        body = resp.json()
+        if body.get("stop_reason") == "refusal":
+            raise ValueError("the model declined to review this finding")
+        # The first block can be a thinking block; the verdict is in the text.
+        text = "".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text")
+        return text.strip()
 
     def _call_ollama(self, user_content):
         payload = {
@@ -184,7 +214,10 @@ class LLMValidator:
 
     def validate(self, name, request_data, metric, severity):
         """
-        Returns a dict with keys verdict/reasoning/next_step. Never raises --
+        Returns a dict with keys verdict (CONFIRMED / FALSE_POSITIVE /
+        NEEDS_FOLLOW_UP, or UNVALIDATED on failure), reasoning,
+        blocking_control, suggested_severity, severity_disputed,
+        severity_rationale and next_step. Never raises --
         a failed call (bad key, network issue, rate limit, model unavailable,
         malformed model output) degrades to an "UNVALIDATED" verdict so a
         broken LLM call can't take down report generation for the whole scan,
@@ -202,17 +235,45 @@ class LLMValidator:
                 raw_text = self._call_anthropic(user_content)
 
             parsed = self._extract_json(raw_text)
-            verdict = parsed.get("verdict", "UNCERTAIN")
-            if verdict not in ("CONFIRMED", "FALSE_POSITIVE", "UNCERTAIN"):
-                verdict = "UNCERTAIN"
-            return {
-                "verdict": verdict,
-                "reasoning": parsed.get("reasoning", ""),
-                "next_step": parsed.get("next_step", ""),
-            }
+            return self._normalize(parsed, severity)
         except Exception as e:
             return {
                 "verdict": "UNVALIDATED",
                 "reasoning": f"AI validation call failed, treat as unreviewed: {e}",
+                "blocking_control": "",
+                "suggested_severity": None,
+                "severity_rationale": "",
                 "next_step": "",
             }
+
+    @classmethod
+    def _normalize(cls, parsed, reported_severity):
+        """Turns the model's JSON into a verdict dict, enforcing the rules the
+        prompt states rather than trusting the model to follow them."""
+        verdict = str(parsed.get("verdict", "")).strip().upper().replace(" ", "_")
+        if verdict == "UNCERTAIN":  # older prompt's name for the same state
+            verdict = "NEEDS_FOLLOW_UP"
+        if verdict not in cls.VERDICTS:
+            verdict = "NEEDS_FOLLOW_UP"
+        reasoning = str(parsed.get("reasoning", "") or "")
+        blocking_control = str(parsed.get("blocking_control", "") or "").strip()
+        # A dismissal must name what makes it safe; without that it stays open.
+        if verdict == "FALSE_POSITIVE" and not blocking_control:
+            verdict = "NEEDS_FOLLOW_UP"
+            reasoning = (reasoning + " (Marked as needing follow-up: no specific protecting "
+                         "control was named, so it can't be ruled out.)").strip()
+        suggested = str(parsed.get("suggested_severity", "") or "").strip().capitalize()
+        if suggested not in cls.SEVERITIES:
+            suggested = None
+        reported = str(reported_severity or "").strip().capitalize()
+        return {
+            "verdict": verdict,
+            "reasoning": reasoning,
+            "blocking_control": blocking_control if verdict == "FALSE_POSITIVE" else "",
+            "suggested_severity": suggested,
+            # Shown in reports only when the reviewer disagrees; the scanner's
+            # own severity is never silently rewritten.
+            "severity_disputed": bool(suggested and reported in cls.SEVERITIES and suggested != reported),
+            "severity_rationale": str(parsed.get("severity_rationale", "") or ""),
+            "next_step": str(parsed.get("next_step", "") or "") if verdict != "FALSE_POSITIVE" else "",
+        }

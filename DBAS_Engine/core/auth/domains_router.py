@@ -30,8 +30,9 @@ class VerifyDomainRequest(BaseModel):
 
 
 @router.get("/api/domains")
-def list_domains(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return [d.to_public_dict() for d in db.query(Domain).order_by(Domain.created_at.desc()).all()]
+def list_domains(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.query(Domain).filter(Domain.workspace_id == user.workspace_id).order_by(Domain.created_at.desc()).all()
+    return [d.to_public_dict() for d in rows]
 
 
 @router.post("/api/domains")
@@ -50,11 +51,12 @@ def register_domain(
                    "ownership verification only applies to real internet-facing hostnames. Use the "
                    "self-declared or signed-file authorization option for internal targets instead.",
         )
-    existing = db.query(Domain).filter(Domain.hostname == host).first()
+    existing = db.query(Domain).filter(Domain.hostname == host, Domain.workspace_id == user.workspace_id).first()
     if existing:
         return existing.to_public_dict()
 
-    domain = Domain(hostname=host, owner_id=user.id, verification_token=generate_token())
+    # Each workspace gets its own token and proves ownership itself.
+    domain = Domain(hostname=host, owner_id=user.id, workspace_id=user.workspace_id, verification_token=generate_token())
     db.add(domain)
     db.commit()
     db.refresh(domain)
@@ -65,10 +67,10 @@ def register_domain(
 def verify_domain(
     domain_id: str,
     req: VerifyDomainRequest,
-    _: User = Depends(require_role("admin", "analyst")),
+    user: User = Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
-    domain = db.query(Domain).filter(Domain.id == domain_id).first()
+    domain = db.query(Domain).filter(Domain.id == domain_id, Domain.workspace_id == user.workspace_id).first()
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found.")
 
@@ -84,8 +86,8 @@ def verify_domain(
 
 
 @router.delete("/api/domains/{domain_id}")
-def delete_domain(domain_id: str, _: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
-    domain = db.query(Domain).filter(Domain.id == domain_id).first()
+def delete_domain(domain_id: str, user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    domain = db.query(Domain).filter(Domain.id == domain_id, Domain.workspace_id == user.workspace_id).first()
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found.")
     db.delete(domain)

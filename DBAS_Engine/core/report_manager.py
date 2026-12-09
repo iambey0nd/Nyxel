@@ -564,8 +564,9 @@ class ReportManager:
     Consolidates data from all run modules into Executive and Technical Reports.
     """
 
-    def __init__(self, output_dir="reports", llm_validator=None):
+    def __init__(self, output_dir="reports", llm_validator=None, workspace_id=None):
         self.output_dir = output_dir
+        self.workspace_id = workspace_id  # scopes finding suppressions
         if not os.path.exists(self.output_dir):
             os.makedirs(self.output_dir)
         # Reports routinely contain operator-supplied secrets verbatim --
@@ -625,7 +626,8 @@ class ReportManager:
         # accepted-risk for this exact target on a prior scan -- loaded
         # once per report rather than per-finding, since it's the same set
         # for the whole target.
-        suppressed_fingerprints = load_suppressed_fingerprints(target) if target else set()
+        suppressed_fingerprints = (
+            load_suppressed_fingerprints(target, self.workspace_id) if target else set())
         suppressed_count = 0
 
         # (vuln_name, module, severity) -> finding dict, built incrementally
@@ -766,6 +768,26 @@ class ReportManager:
             # static claim of blanket framework coverage. See compliance_mapper.py.
             "compliance_coverage": summarize_compliance_coverage(flat_findings),
         }
+
+        # Present only when AI review ran: how each finding was closed, so a
+        # reader sees which ones are proven and which still need a human.
+        reviewed = [f.get("ai_validation") for f in flat_findings if f.get("ai_validation")]
+        if reviewed:
+            def _count(*verdicts):
+                return sum(1 for r in reviewed if r.get("verdict") in verdicts)
+            summary["ai_review"] = {
+                "confirmed": _count("CONFIRMED"),
+                "ruled_out": _count("FALSE_POSITIVE"),
+                "needs_follow_up": _count("NEEDS_FOLLOW_UP", "UNCERTAIN"),
+                "not_reviewed": _count("UNVALIDATED"),
+                "severity_disputed": sum(1 for r in reviewed if r.get("severity_disputed")),
+            }
+            r = summary["ai_review"]
+            summary["summary_text"] += (
+                f" AI review: {r['confirmed']} confirmed, {r['ruled_out']} ruled out with a named control, "
+                f"{r['needs_follow_up']} need manual follow-up"
+                + (f", {r['not_reviewed']} could not be reviewed" if r["not_reviewed"] else "") + "."
+            )
 
         return summary, flat_findings
 
@@ -1308,7 +1330,19 @@ class ReportManager:
                 ai = f.get("ai_validation")
                 if ai:
                     f_elements.append(Paragraph("<b>AI Validation:</b>", style_meta_label))
-                    ai_text = f"<b>{_pdf_safe(ai.get('verdict', 'UNCERTAIN'))}</b> — {_pdf_safe(ai.get('reasoning', ''))}"
+                    verdict_label = {
+                        "CONFIRMED": "Confirmed",
+                        "FALSE_POSITIVE": "Ruled out",
+                        "NEEDS_FOLLOW_UP": "Needs follow-up",
+                        "UNCERTAIN": "Needs follow-up",
+                        "UNVALIDATED": "Not reviewed",
+                    }.get(ai.get("verdict"), ai.get("verdict", "Needs follow-up"))
+                    ai_text = f"<b>{_pdf_safe(verdict_label)}</b> — {_pdf_safe(ai.get('reasoning', ''))}"
+                    if ai.get("blocking_control"):
+                        ai_text += f"<br/><i>Protected by: {_pdf_safe(ai['blocking_control'])}</i>"
+                    if ai.get("severity_disputed") and ai.get("suggested_severity"):
+                        ai_text += (f"<br/><i>Reviewer would rate this {_pdf_safe(ai['suggested_severity'])}"
+                                    f"{': ' + _pdf_safe(ai['severity_rationale']) if ai.get('severity_rationale') else ''}</i>")
                     if ai.get("next_step"):
                         ai_text += f"<br/><i>Suggested next step: {_pdf_safe(ai['next_step'])}</i>"
                     f_elements.append(Paragraph(ai_text, style_body))

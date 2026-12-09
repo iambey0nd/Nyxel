@@ -168,6 +168,30 @@ action needed on the scanning side.
 | `DBAS_MAX_EXTRACTED_MB` | Max size an uploaded/imported archive may expand to. | `1024` |
 | `DBAS_MAX_SCANS` | Concurrent scan cap (also applies to PR-review webhooks). | `3` |
 | `FORWARDED_ALLOW_IPS` | uvicorn: proxies trusted for `X-Forwarded-For`/`-Proto`. Correct client IPs matter for login rate limiting and the Secure cookie flag. | `127.0.0.1` (a proxy on the same host) |
+| `NYXEL_MODE` | `saas` turns on public sign-up (each sign-up gets its own workspace), requires a verified email before scanning, and refuses every non-public or unverified target (`DBAS_ALLOW_INTERNAL_TARGETS` is ignored). Unset = self-hosted: one team, invite-only. | unset (self-hosted) |
+| `NYXEL_MAX_SCANS_PER_WORKSPACE` | Concurrent scans one workspace may run (0 = no per-workspace limit). | `1` in SaaS mode, `0` otherwise |
+| `NYXEL_DEFAULT_WORKSPACE_NAME` | Name of the workspace created for the first admin (and for accounts that existed before workspaces). | `Default workspace` |
+| `NYXEL_SMTP_HOST`, `NYXEL_SMTP_PORT`, `NYXEL_SMTP_USER`, `NYXEL_SMTP_PASSWORD`, `NYXEL_EMAIL_FROM` | Outgoing email for verification links, password resets and invites. Any SMTP provider works (Resend, Postmark, SES, Brevo). Without `NYXEL_SMTP_HOST` emails are printed to the server console — fine locally, required in SaaS mode. | unset (console) |
+| `DBAS_FRONTEND_URL` | Public dashboard URL, used to build links in emails and notifications. | `http://localhost:8443` |
+
+## Workspaces (multi-tenancy)
+
+Every account belongs to exactly one workspace, and scans, reports,
+domains, uploads, notification integrations, team members and finding
+suppressions are only visible inside it. Roles (admin / analyst /
+viewer) apply within the workspace.
+
+- On first start after upgrading, every existing account, domain,
+  invite and integration is put into one workspace
+  (`NYXEL_DEFAULT_WORKSPACE_NAME`), and existing scan history and
+  suppressions are filed under it.
+- Finished scans are recorded in the `scan_records` table with their
+  workspace. `reports/history_db.json` is still written (the CLI uses
+  it); history entries it holds that aren't in `scan_records` (CLI scans)
+  are filed under the default workspace at the next server start.
+- The `X-API-Key` acts in the default (oldest) workspace.
+- A forgotten password can be reset from the sign-in page; without SMTP
+  the reset link is printed in the server console.
 
 ## Security posture notes (read before exposing this past localhost)
 

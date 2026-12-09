@@ -134,11 +134,26 @@ def _init_auth_db():
     try:
         init_db()
         from core.auth.db import SessionLocal
+        from core.auth.workspaces import default_workspace_id, import_unowned_history
+        from core.suppression_store import migrate_unscoped
         db = SessionLocal()
         try:
             auth_router.announce_setup_token_if_needed(db)
+            # Scans from before workspaces existed, and CLI scans, belong to
+            # the default workspace.
+            imported = import_unowned_history(db)
+            if imported:
+                print(f"[*] Filed {imported} earlier scan(s) under the default workspace.")
+            ws_id = default_workspace_id(db)
+            if ws_id:
+                migrate_unscoped(ws_id)
         finally:
             db.close()
+        from core.mode import is_saas
+        from core.emailer import email_configured
+        if is_saas() and not email_configured():
+            print("[!] NYXEL_MODE=saas but NYXEL_SMTP_HOST is not set: verification and "
+                  "password-reset emails will only be printed to this console.")
     except Exception as e:
         print(f"[!] Warning: could not initialize auth database ({e}). "
               f"Login is unavailable until the database is reachable -- see "
@@ -161,7 +176,11 @@ def _session_user(dbas_session: Optional[str]):
         return None
     db = SessionLocal()
     try:
-        return user_from_session(dbas_session, db)
+        user = user_from_session(dbas_session, db)
+        if user is not None:
+            # Loaded now: the session closes before the route reads them.
+            _ = user.workspace
+        return user
     except OperationalError:
         raise HTTPException(status_code=503, detail="Auth database is unreachable; try again shortly.")
     finally:
@@ -172,21 +191,42 @@ def _not_authenticated() -> HTTPException:
     return HTTPException(status_code=401, detail="Not authenticated: log in, or send a valid X-API-Key header.")
 
 
+def _api_key_principal():
+    """The API key is the operator's automation credential; it acts in the
+    default (oldest) workspace."""
+    from core.auth.db import SessionLocal
+    from core.auth.workspaces import Principal, default_workspace_id
+    from sqlalchemy.exc import OperationalError
+    db = SessionLocal()
+    try:
+        ws_id = default_workspace_id(db)
+    except OperationalError:
+        raise HTTPException(status_code=503, detail="Auth database is unreachable; try again shortly.")
+    finally:
+        db.close()
+    if not ws_id:
+        raise HTTPException(status_code=409, detail="Create the first account before using the API key.")
+    return Principal(workspace_id=ws_id, user=None, role="admin")
+
+
 def verify_api_key(
     api_key: Optional[str] = Depends(api_key_header),
     dbas_session: Optional[str] = Cookie(default=None),
 ):
     """Read access: a logged-in user (any role) or the DBAS_API_KEY header.
+    Returns the caller's Principal (who, and which workspace).
 
     Always enforced. There is no unauthenticated mode -- the dashboard
     always has a login session, and automation/CLI callers use the key.
     The key is accepted only as a header: query strings end up in proxy
     access logs and browser history.
     """
+    from core.auth.workspaces import Principal
     if _api_key_valid(api_key):
-        return api_key
-    if _session_user(dbas_session):
-        return api_key
+        return _api_key_principal()
+    user = _session_user(dbas_session)
+    if user:
+        return Principal(workspace_id=user.workspace_id, user=user, role=user.role)
     raise _not_authenticated()
 
 
@@ -196,9 +236,12 @@ def require_scan_write_access(
 ):
     """Write access (start/stop scans, uploads, suppressions): an admin or
     analyst session, or the DBAS_API_KEY header. The API key is a
-    deployment-level secret for automation and is not role-restricted."""
+    deployment-level secret for automation and is not role-restricted.
+    In SaaS mode the user's email must be verified first."""
+    from core.auth.workspaces import Principal
+    from core.mode import is_saas
     if _api_key_valid(api_key):
-        return api_key
+        return _api_key_principal()
     user = _session_user(dbas_session)
     if not user:
         raise _not_authenticated()
@@ -206,7 +249,11 @@ def require_scan_write_access(
         raise HTTPException(
             status_code=403,
             detail="This action requires the admin or analyst role; your account is a viewer.")
-    return api_key
+    if is_saas() and user.email_verified_at is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Verify your email address first: open the link we emailed you, or resend it from the banner.")
+    return Principal(workspace_id=user.workspace_id, user=user, role=user.role)
 
 
 def is_production_mode() -> bool:
@@ -216,10 +263,6 @@ def is_production_mode() -> bool:
     or interfere with each other's scans once auth is actually in effect."""
     return bool(os.getenv("DBAS_API_KEY", ""))
 
-
-# Targets that have actually been scanned through this server, used to stop
-# the findings-suppression endpoints from writing state for arbitrary targets.
-scanned_targets: set = set()
 
 # Where uploaded codebase archives (Code Review / SAST scans) are extracted.
 # Gitignored -- see .gitignore.
@@ -233,6 +276,29 @@ MAX_ARCHIVE_FILES = 100_000
 # Uploads stay on disk so Repositories can re-scan them; older ones are
 # pruned. 0 keeps them forever.
 UPLOAD_RETENTION_DAYS = int(os.getenv("DBAS_UPLOAD_RETENTION_DAYS", "30"))
+
+
+# Written next to (not inside) each upload's codebase/ folder, so it's never
+# part of what gets scanned. Records which workspace may scan the upload.
+UPLOAD_OWNER_FILE = ".nyxel_owner"
+
+
+def _mark_upload_owner(dest_dir: str, workspace_id: str) -> None:
+    with open(os.path.join(dest_dir, UPLOAD_OWNER_FILE), "w") as f:
+        f.write(workspace_id)
+
+
+def _upload_workspace(target: str) -> Optional[str]:
+    """Workspace that owns the upload containing `target`, or None for an
+    upload made before ownership was recorded."""
+    uploads_root = os.path.realpath(UPLOADS_DIR)
+    rel = os.path.relpath(os.path.realpath(target), uploads_root)
+    upload_id = rel.split(os.sep, 1)[0]
+    try:
+        with open(os.path.join(uploads_root, upload_id, UPLOAD_OWNER_FILE), "r") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
 
 
 def _prune_old_uploads() -> None:
@@ -252,9 +318,9 @@ def _prune_old_uploads() -> None:
             continue
 
 
-@app.post("/api/scan/upload-codebase", dependencies=[Depends(require_scan_write_access)])
+@app.post("/api/scan/upload-codebase")
 @limiter.limit("10/minute")
-async def upload_codebase(request: Request, file: UploadFile = File(...)):
+async def upload_codebase(request: Request, file: UploadFile = File(...), principal=Depends(require_scan_write_access)):
     """Accepts a .zip of a codebase for a SAST (Code Review) scan and extracts
     it into a server-side directory the SAST modules can then point at --
     CodebaseScannerModule/SCAScannerModule only know how to scan a directory
@@ -313,7 +379,7 @@ async def upload_codebase(request: Request, file: UploadFile = File(...)):
         if os.path.exists(zip_path):
             os.remove(zip_path)
 
-    scanned_targets.add(abs_extract_dir)
+    _mark_upload_owner(dest_dir, principal.workspace_id)
     _prune_old_uploads()
     return {"path": extract_dir, "filename": file.filename}
 
@@ -323,9 +389,9 @@ class ImportGithubRepoRequest(BaseModel):
     branch: str = ""  # empty -> use the repo's default branch
 
 
-@app.post("/api/scan/import-github-repo", dependencies=[Depends(require_scan_write_access)])
+@app.post("/api/scan/import-github-repo")
 @limiter.limit("10/minute")
-async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
+async def import_github_repo(request: Request, req: ImportGithubRepoRequest, principal=Depends(require_scan_write_access)):
     """Downloads a connected GitHub repo and extracts it into the exact
     same server-side directory shape /api/scan/upload-codebase produces,
     so the rest of the Code Review flow (CodebaseScannerModule,
@@ -379,8 +445,7 @@ async def import_github_repo(request: Request, req: ImportGithubRepoRequest):
         shutil.rmtree(dest_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(e))
 
-    abs_extract_dir = os.path.abspath(extract_dir)
-    scanned_targets.add(abs_extract_dir)
+    _mark_upload_owner(dest_dir, principal.workspace_id)
     _prune_old_uploads()
     display_name = f"{req.full_name}@{branch}"
     return {"path": extract_dir, "filename": display_name}
@@ -497,9 +562,15 @@ async def _run_pr_review(payload: dict) -> None:
         # installation is connected"; which specific user is credited
         # doesn't affect the scan or the comment.
         conn = db.query(GithubConnection).filter(GithubConnection.installation_id == installation_id).first()
+        # The PR scan belongs to the workspace of whoever connected the
+        # installation.
+        from core.auth.models import User
+        owner = db.get(User, conn.user_id) if conn else None
+        workspace_id = owner.workspace_id if owner else None
+        owner_id = owner.id if owner else None
     finally:
         db.close()
-    if not conn:
+    if not conn or not workspace_id:
         print(f"[!] PR Review webhook: installation {installation_id} isn't connected to any Nyxel user, ignoring.")
         return
 
@@ -513,6 +584,7 @@ async def _run_pr_review(payload: dict) -> None:
     dest_dir = os.path.join(UPLOADS_DIR, upload_id)
     extract_dir = os.path.join(dest_dir, "codebase")
     os.makedirs(extract_dir, exist_ok=True)
+    _mark_upload_owner(dest_dir, workspace_id)
 
     # Each push to a PR triggers one of these; without the same cap
     # /api/scan/start enforces, a burst of pushes runs unbounded parallel scans.
@@ -541,6 +613,9 @@ async def _run_pr_review(payload: dict) -> None:
     scans[scan_id].target = extract_dir
     scans[scan_id].operator = f"GitHub PR #{pr_number}"
     scans[scan_id].scope = f"{full_name}@{head_ref}"
+    scans[scan_id].workspace_id = workspace_id
+    scans[scan_id].created_by_id = owner_id
+    scans[scan_id].scan_type = "SAST"
     req = ScanStartRequest(
         target=extract_dir, scan_mode="SAST",
         modules=["Codebase Scanner", "SCA Dependency Scanner"],
@@ -562,13 +637,9 @@ async def _run_pr_review(payload: dict) -> None:
     # comment and the dashboard never disagree about what this scan found.
     findings = []
     try:
-        history_file = "reports/history_db.json"
-        if os.path.exists(history_file):
-            with open(history_file, "r") as f:
-                history = json.load(f)
-            entry = next((h for h in history if h.get("scan_id") == scan_id), None)
-            if entry:
-                findings = entry.get("findings", [])
+        entry = _history_entry(scan_id)
+        if entry:
+            findings = entry.get("findings", [])
     except Exception as e:
         print(f"[!] PR Review webhook: couldn't read back findings for {full_name}#{pr_number}: {e}")
 
@@ -608,6 +679,10 @@ class ScanState:
         self.scope = "Full Scan"
         self.intelligent_mode = False
         self.authorization = None
+        # Owner: only this workspace can see or control the scan.
+        self.workspace_id = None
+        self.created_by_id = None
+        self.scan_type = None
 
         # Dynamic stats
         self.requests_count = 0
@@ -667,27 +742,66 @@ class LiveLogger:
 sys.stdout = LiveLogger(sys.stdout)
 
 
-def get_current_scan_state(scan_id: Optional[str] = None) -> ScanState:
-    """Retrieves session-isolated scan state.
+def get_current_scan_state(scan_id: Optional[str], principal) -> ScanState:
+    """The caller's scan. Another workspace's scan id is reported as
+    unknown, exactly like a nonexistent one.
 
-    In dev mode (no DBAS_API_KEY configured) this falls back to "the latest
-    scan" when scan_id is omitted, for convenience on a trusted single-user
-    machine. Once DBAS_API_KEY is set (production mode), that fallback is
-    disabled and an explicit, correct scan_id is required — otherwise one
-    caller could read or stop a scan that belongs to someone else.
+    In dev mode (no DBAS_API_KEY configured) this falls back to the
+    workspace's latest scan when scan_id is omitted, for convenience on a
+    trusted single-user machine. Once DBAS_API_KEY is set (production
+    mode), that fallback is disabled and an explicit scan_id is required.
     """
-    if scan_id and scan_id in scans:
-        return scans[scan_id]
     if scan_id:
-        raise HTTPException(status_code=404, detail=f"Unknown scan_id: {scan_id}")
+        state = scans.get(scan_id)
+        if state is None or state.workspace_id != principal.workspace_id:
+            raise HTTPException(status_code=404, detail=f"Unknown scan_id: {scan_id}")
+        return state
     if is_production_mode():
         raise HTTPException(
             status_code=400,
             detail="scan_id is required when DBAS_API_KEY is configured.")
-    if scans:
-        latest_id = list(scans.keys())[-1]
-        return scans[latest_id]
+    own = [st for st in scans.values() if st.workspace_id == principal.workspace_id]
+    if own:
+        return own[-1]
     return default_scan_state
+
+
+def _history_entry(scan_id: str) -> Optional[dict]:
+    """A finished scan's history entry, from its scan_records row."""
+    from core.auth.db import SessionLocal
+    from core.auth.models import ScanRecord
+    db = SessionLocal()
+    try:
+        record = db.get(ScanRecord, scan_id)
+        return record.entry if record else None
+    finally:
+        db.close()
+
+
+def _workspace_history(principal) -> list:
+    from core.auth.db import SessionLocal
+    from core.auth.workspaces import workspace_history
+    db = SessionLocal()
+    try:
+        return workspace_history(db, principal.workspace_id)
+    finally:
+        db.close()
+
+
+def _record_finished_scan(state: "ScanState") -> None:
+    """Files the scan's history entry under its workspace. Never raises: a
+    bookkeeping failure must not turn a completed scan into a failed one."""
+    if not state.workspace_id:
+        return
+    from core.auth.db import SessionLocal
+    from core.auth.workspaces import record_scan
+    db = SessionLocal()
+    try:
+        record_scan(db, state.scan_id, state.workspace_id, state.created_by_id, state.scan_type)
+    except Exception as e:
+        print(f"[!] Could not record scan {state.scan_id} under its workspace: {e}")
+    finally:
+        db.close()
 
 
 class ScanStartRequest(BaseModel):
@@ -778,6 +892,9 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         # scan_id — see orchestrator.py/report_manager.py for why that
         # matters for GET /api/scan/history/{scan_id} after the scan finishes.
         "dashboard_scan_id": scan_id,
+        # Suppressions are per workspace: one customer dismissing a finding
+        # must not hide it from another customer scanning the same target.
+        "workspace_id": target_state.workspace_id,
         "llm_validate": req.llm_validate,
         "llm_provider": req.llm_provider,
         "llm_model": req.llm_model or None,
@@ -1034,6 +1151,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         target_state.status = "completed"
         target_state.progress = 100
         target_state.logs.append("[✓] Nyxel Audit Complete.")
+        await asyncio.to_thread(_record_finished_scan, target_state)
         await _notify_scan_completed(req.codebase_filename or req.target, scan_id)
     except Exception as e:
         target_state.status = "failed"
@@ -1051,13 +1169,10 @@ async def _notify_scan_completed(target: str, scan_id: str) -> None:
     broken webhook, DB error) are logged and swallowed, never raised --
     a notification failing must never make the scan itself look failed."""
     try:
-        history_file = "reports/history_db.json"
-        if not os.path.exists(history_file):
-            return
-        with open(history_file, "r") as f:
-            history = json.load(f)
-        entry = next((h for h in history if h.get("scan_id") == scan_id), None)
-        if not entry:
+        state = scans.get(scan_id)
+        workspace_id = state.workspace_id if state else None
+        entry = _history_entry(scan_id)
+        if not entry or not workspace_id:
             return
         summary = entry.get("summary") or {}
         risk_rating = summary.get("risk_rating", "INFO")
@@ -1069,7 +1184,10 @@ async def _notify_scan_completed(target: str, scan_id: str) -> None:
         dashboard_url = os.getenv("DBAS_FRONTEND_URL", "http://localhost:8443")
         db = SessionLocal()
         try:
-            integrations = db.query(NotificationIntegration).filter(NotificationIntegration.active == True).all()  # noqa: E712
+            integrations = db.query(NotificationIntegration).filter(
+                NotificationIntegration.active == True,  # noqa: E712
+                NotificationIntegration.workspace_id == workspace_id,
+            ).all()
             for integration in integrations:
                 if not integration.meets_threshold(risk_rating.capitalize()):
                     continue
@@ -1090,9 +1208,10 @@ async def _notify_scan_completed(target: str, scan_id: str) -> None:
         print(f"[!] _notify_scan_completed failed unexpectedly (scan itself is unaffected): {e}")
 
 
-@app.post("/api/scan/start", dependencies=[Depends(require_scan_write_access)])
+@app.post("/api/scan/start")
 @limiter.limit("10/minute")
-async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Depends(require_scan_write_access)):
+async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(require_scan_write_access)):
+    from core.mode import is_saas
     # Containers (trivy image scanning) is temporarily locked -- under
     # review, not ready for general use yet. The UI already hides its nav
     # entry (see Sidebar.tsx), but this gate is what actually stops a
@@ -1106,6 +1225,14 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
     if active_scans >= max_scans:
         raise HTTPException(
             status_code=503, detail="Scanner is at maximum concurrent capacity. Please try again later.")
+    # One workspace mustn't be able to take every scanner slot.
+    per_workspace = int(os.getenv("NYXEL_MAX_SCANS_PER_WORKSPACE", "1" if is_saas() else "0"))
+    if per_workspace > 0 and sum(
+            1 for s in scans.values() if s.status == "running" and s.workspace_id == principal.workspace_id
+    ) >= per_workspace:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Your workspace can run {per_workspace} scan(s) at a time; wait for the current one to finish.")
 
     # Engagement authorization — mirrors cli.py's gate exactly. A local
     # codebase scan (SAST) doesn't touch a network target, same exemption
@@ -1133,6 +1260,20 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
                 status_code=404,
                 detail="This upload is no longer on the server (uploads are pruned after "
                        f"{UPLOAD_RETENTION_DAYS} days). Upload or import it again.")
+        # Another workspace's upload looks exactly like a missing one.
+        # Uploads from before ownership was recorded belong to the
+        # default workspace.
+        owner_ws = _upload_workspace(req.target)
+        if owner_ws is None:
+            from core.auth.db import SessionLocal
+            from core.auth.workspaces import default_workspace_id
+            db = SessionLocal()
+            try:
+                owner_ws = default_workspace_id(db)
+            finally:
+                db.close()
+        if owner_ws != principal.workspace_id:
+            raise HTTPException(status_code=404, detail="Upload not found. Upload or import it again.")
 
     if not is_codebase_target:
         from core.target_policy import check_target_host, is_valid_host, TargetPolicyError
@@ -1151,6 +1292,10 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
         from core.domain_verification import normalize_hostname, is_public_hostname
 
         target_host = normalize_hostname(req.target)
+        if is_saas() and not is_public_hostname(target_host):
+            raise HTTPException(
+                status_code=403,
+                detail="Only public, verified domains can be scanned. Add the domain on the Domains page first.")
         if is_public_hostname(target_host):
             # A real internet-facing hostname has technical ownership proof
             # available (DNS/file/meta-tag — see core/domain_verification.py)
@@ -1162,7 +1307,8 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
             from core.auth.models import Domain
             db = SessionLocal()
             try:
-                domain = db.query(Domain).filter(Domain.hostname == target_host).first()
+                domain = db.query(Domain).filter(
+                    Domain.hostname == target_host, Domain.workspace_id == principal.workspace_id).first()
                 if not domain or not domain.verified:
                     raise HTTPException(
                         status_code=403,
@@ -1211,23 +1357,19 @@ async def start_scan(request: Request, req: ScanStartRequest, api_key: str = Dep
     scans[scan_id].target = req.target
     scans[scan_id].intelligent_mode = req.intelligent_mode
     scans[scan_id].authorization = authorization
-    if os.path.isdir(req.target):
-        scanned_targets.add(os.path.abspath(req.target))
-    else:
-        # A bare URL (DAST) target has no filesystem path to canonicalize --
-        # tracked verbatim so the findings-suppression endpoints below can
-        # verify a suppression write is for a target this server has
-        # actually scanned, the same ownership check SAST triage already
-        # does for directory targets.
-        scanned_targets.add(req.target)
+    scans[scan_id].workspace_id = principal.workspace_id
+    scans[scan_id].created_by_id = principal.user_id
+    scans[scan_id].scan_type = "SAST" if is_codebase_target else req.scan_mode
+    if principal.user is not None:
+        scans[scan_id].operator = principal.user.name
     task = asyncio.create_task(run_scan_task(req, scan_id))
     scans[scan_id].active_task = task
     return {"message": "Scan started successfully.", "scan_id": scan_id, "status": "running"}
 
 
-@app.post("/api/scan/stop", dependencies=[Depends(require_scan_write_access)])
-def stop_scan(scan_id: Optional[str] = None):
-    target_state = get_current_scan_state(scan_id)
+@app.post("/api/scan/stop")
+def stop_scan(scan_id: Optional[str] = None, principal=Depends(require_scan_write_access)):
+    target_state = get_current_scan_state(scan_id, principal)
     if target_state.status != "running":
         return {"message": "No active scan running."}
 
@@ -1243,9 +1385,9 @@ def stop_scan(scan_id: Optional[str] = None):
     return {"message": "Scan stopped."}
 
 
-@app.get("/api/scan/status", dependencies=[Depends(verify_api_key)])
-def get_scan_status(scan_id: Optional[str] = None):
-    target_state = get_current_scan_state(scan_id)
+@app.get("/api/scan/status")
+def get_scan_status(scan_id: Optional[str] = None, principal=Depends(verify_api_key)):
+    target_state = get_current_scan_state(scan_id, principal)
 
     traffic_rows = []
     timeline_stages = []
@@ -1520,42 +1662,40 @@ def get_scan_status(scan_id: Optional[str] = None):
     }
 
 
-@app.get("/api/scan/logs", dependencies=[Depends(verify_api_key)])
-def get_scan_logs(scan_id: Optional[str] = None):
-    target_state = get_current_scan_state(scan_id)
+@app.get("/api/scan/logs")
+def get_scan_logs(scan_id: Optional[str] = None, principal=Depends(verify_api_key)):
+    target_state = get_current_scan_state(scan_id, principal)
     return {"logs": target_state.logs}
 
 
-@app.get("/api/scan/report/latest", dependencies=[Depends(verify_api_key)])
-def get_latest_report(file: Optional[str] = None):
-    reports_dir = "reports"
-    if not os.path.exists(reports_dir):
-        raise HTTPException(
-            status_code=404, detail="Reports directory not found")
-
+def _serve_workspace_report(principal, file: Optional[str], field: str):
+    """A PDF report the caller's workspace owns: the named one, or its
+    latest of that kind. Another workspace's file is reported as not
+    found, exactly like a missing one."""
+    from fastapi.responses import FileResponse
+    history = _workspace_history(principal)
     if file:
         safe_name = os.path.basename(file)
-        target_path = os.path.join(reports_dir, safe_name)
-        if os.path.exists(target_path) and safe_name.endswith(".pdf"):
-            from fastapi.responses import FileResponse
-            return FileResponse(target_path, media_type="application/pdf", headers={"content-disposition": "inline"})
-
-    # Filter to return only vulnerability audit reports (ignore PoC reports)
-    pdf_files = [
-        os.path.join(reports_dir, f) 
-        for f in os.listdir(reports_dir) 
-        if f.endswith(".pdf") and f.startswith("dbas_report_") and not f.startswith("dbas_poc_report_")
-    ]
-    if not pdf_files:
-        raise HTTPException(status_code=404, detail="No PDF report file found")
-
-    latest_file = max(pdf_files, key=os.path.getmtime)
-    from fastapi.responses import FileResponse
-    return FileResponse(latest_file, media_type="application/pdf", headers={"content-disposition": "inline"})
+        owned = {e.get(f) for e in history for f in ("report_pdf", "poc_pdf", "remediation_pdf")}
+        path = os.path.join("reports", safe_name)
+        if safe_name.endswith(".pdf") and safe_name in owned and os.path.exists(path):
+            return FileResponse(path, media_type="application/pdf", headers={"content-disposition": "inline"})
+        raise HTTPException(status_code=404, detail="Report not found.")
+    for entry in reversed(history):
+        name = entry.get(field)
+        if name and os.path.exists(os.path.join("reports", name)):
+            return FileResponse(os.path.join("reports", name), media_type="application/pdf",
+                                headers={"content-disposition": "inline"})
+    raise HTTPException(status_code=404, detail="No PDF report found. Run a scan first.")
 
 
-@app.get("/api/scan/report/poc", dependencies=[Depends(verify_api_key)])
-def get_poc_report(scan_id: Optional[str] = None):
+@app.get("/api/scan/report/latest")
+def get_latest_report(file: Optional[str] = None, principal=Depends(verify_api_key)):
+    return _serve_workspace_report(principal, file, "report_pdf")
+
+
+@app.get("/api/scan/report/poc")
+def get_poc_report(scan_id: Optional[str] = None, principal=Depends(verify_api_key)):
     """View PoC scripts inline as JSON.
 
     scan_id was previously accepted by every other /api/scan/* endpoint
@@ -1565,7 +1705,7 @@ def get_poc_report(scan_id: Optional[str] = None):
     report while a newer one had since run would show the WRONG scan's PoC
     /HTTP evidence data with no indication anything was mismatched.
     """
-    target_state = get_current_scan_state(scan_id)
+    target_state = get_current_scan_state(scan_id, principal)
     if not target_state.poc_data:
         raise HTTPException(
             status_code=404, detail="No PoC data available. Run a scan first.")
@@ -1614,55 +1754,16 @@ def get_poc_report(scan_id: Optional[str] = None):
     return JSONResponse(content=enriched_poc_data)
 
 
-@app.get("/api/scan/report/poc/pdf", dependencies=[Depends(verify_api_key)])
-def get_poc_pdf_report(file: Optional[str] = None):
+@app.get("/api/scan/report/poc/pdf")
+def get_poc_pdf_report(file: Optional[str] = None, principal=Depends(verify_api_key)):
     """Download proof-of-concept verification report as structured PDF."""
-    reports_dir = "reports"
-    if os.path.exists(reports_dir):
-        if file:
-            safe_name = os.path.basename(file)
-            target_path = os.path.join(reports_dir, safe_name)
-            if os.path.exists(target_path) and safe_name.endswith(".pdf"):
-                from fastapi.responses import FileResponse
-                return FileResponse(target_path, media_type="application/pdf", headers={"content-disposition": "inline"})
-
-        poc_files = [
-            os.path.join(reports_dir, f) 
-            for f in os.listdir(reports_dir) 
-            if f.endswith(".pdf") and f.startswith("dbas_poc_report_")
-        ]
-        if poc_files:
-            latest_poc = max(poc_files, key=os.path.getmtime)
-            from fastapi.responses import FileResponse
-            return FileResponse(latest_poc, media_type="application/pdf", headers={"content-disposition": "inline"})
-    
-    raise HTTPException(
-        status_code=404, detail="No PoC PDF report found. Run a scan first.")
+    return _serve_workspace_report(principal, file, "poc_pdf")
 
 
-@app.get("/api/scan/report/remediation/pdf", dependencies=[Depends(verify_api_key)])
-def get_remediation_pdf_report(file: Optional[str] = None):
+@app.get("/api/scan/report/remediation/pdf")
+def get_remediation_pdf_report(file: Optional[str] = None, principal=Depends(verify_api_key)):
     """Download remediation roadmap report as structured PDF."""
-    reports_dir = "reports"
-    if os.path.exists(reports_dir):
-        if file:
-            safe_name = os.path.basename(file)
-            target_path = os.path.join(reports_dir, safe_name)
-            if os.path.exists(target_path) and safe_name.endswith(".pdf"):
-                from fastapi.responses import FileResponse
-                return FileResponse(target_path, media_type="application/pdf", headers={"content-disposition": "inline"})
-
-        rem_files = [
-            os.path.join(reports_dir, f) 
-            for f in os.listdir(reports_dir) 
-            if f.endswith(".pdf") and f.startswith("dbas_remediation_report_")
-        ]
-        if rem_files:
-            latest_rem = max(rem_files, key=os.path.getmtime)
-            from fastapi.responses import FileResponse
-            return FileResponse(latest_rem, media_type="application/pdf", headers={"content-disposition": "inline"})
-    
-    return get_latest_report(file=file)
+    return _serve_workspace_report(principal, file, "remediation_pdf")
 
 
 @app.get("/api/system/llm-status", dependencies=[Depends(verify_api_key)])
@@ -1717,46 +1818,23 @@ class FindingSuppressRequest(BaseModel):
     note: str = ""
 
 
-def _read_history() -> list:
-    """history_db.json, with module names written by older versions fixed
-    up for display (they split "SQLi Scanner" as "SQ Li Scanner")."""
-    with open("reports/history_db.json", "r") as f:
-        return json.loads(f.read().replace('"SQ Li Scanner"', '"SQLi Scanner"'))
+@app.get("/api/scan/history")
+def get_scan_history(principal=Depends(verify_api_key)):
+    return _workspace_history(principal)
 
 
-@app.get("/api/scan/history", dependencies=[Depends(verify_api_key)])
-def get_scan_history():
-    history_file = "reports/history_db.json"
-    if not os.path.exists(history_file):
-        return []
+@app.get("/api/scan/history/{scan_id}")
+def get_scan_history_item(scan_id: str, principal=Depends(verify_api_key)):
+    from core.auth.db import SessionLocal
+    from core.auth.models import ScanRecord
+    db = SessionLocal()
     try:
-        return _read_history()
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to read history database: {e}")
-
-
-@app.get("/api/scan/history/{scan_id}", dependencies=[Depends(verify_api_key)])
-def get_scan_history_item(scan_id: str):
-    history_file = "reports/history_db.json"
-    if not os.path.exists(history_file):
-        raise HTTPException(status_code=404, detail="Scan history is empty.")
-    try:
-        history = _read_history()
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to read history database: {e}")
-
-    # Deliberately outside the try/except above: HTTPException is itself an
-    # Exception subclass, so raising the intended 404 here from inside that
-    # try block was being caught by its own `except Exception` and
-    # re-wrapped into a 500 "Failed to read history database: 404: Scan ID
-    # not found in history." — a normal, expected "not found" lookup was
-    # reported to the client as an internal server error.
-    for item in history:
-        if item.get("scan_id") == scan_id:
-            return item
-    raise HTTPException(status_code=404, detail="Scan ID not found in history.")
+        record = db.get(ScanRecord, scan_id)
+        if record is None or record.workspace_id != principal.workspace_id:
+            raise HTTPException(status_code=404, detail="Scan ID not found in history.")
+        return record.entry
+    finally:
+        db.close()
 
 
 @app.get("/api/knowledge", dependencies=[Depends(verify_api_key)])
@@ -1787,22 +1865,15 @@ def get_knowledge_base():
     return {"entries": entries}
 
 
-@app.get("/api/assets", dependencies=[Depends(verify_api_key)])
-def get_discovered_assets():
+@app.get("/api/assets")
+def get_discovered_assets(principal=Depends(verify_api_key)):
     """Aggregated asset inventory built from every scan's Apex Collector
     (recon/crawl) results -- data Nyxel already collects on every DAST scan
     but never surfaced anywhere beyond feeding it to the other DAST modules.
     Reads each scan's full JSON report off disk (history_db.json itself only
     stores the summarized finding list, not the raw crawl results) and
     de-duplicates by URL, keeping the most recent sighting of each."""
-    history_file = "reports/history_db.json"
-    if not os.path.exists(history_file):
-        return {"assets": []}
-    try:
-        with open(history_file, "r") as f:
-            history = json.load(f)
-    except Exception:
-        return {"assets": []}
+    history = _workspace_history(principal)
 
     assets_by_url: Dict[str, Dict[str, Any]] = {}
     for entry in history:
@@ -1864,8 +1935,8 @@ def get_discovered_assets():
     return {"assets": sorted(assets_by_url.values(), key=lambda a: (urlparse(a["url"]).netloc, a["url"]))}
 
 
-@app.get("/api/supply-chain", dependencies=[Depends(verify_api_key)])
-def get_supply_chain_findings():
+@app.get("/api/supply-chain")
+def get_supply_chain_findings(principal=Depends(verify_api_key)):
     """Aggregated dependency-vulnerability inventory across every scan's SCA
     Dependency Scanner results. Same pattern as /api/assets: the summarized
     finding list in history_db.json/report["findings"] only carries a name,
@@ -1874,14 +1945,7 @@ def get_supply_chain_findings():
     reachability) only exists in each scan's full report["results"] on disk,
     so it's read from there and de-duplicated by (cve, library, manifest
     path), keeping the most recent scan's sighting of each."""
-    history_file = "reports/history_db.json"
-    if not os.path.exists(history_file):
-        return {"dependencies": []}
-    try:
-        with open(history_file, "r") as f:
-            history = json.load(f)
-    except Exception:
-        return {"dependencies": []}
+    history = _workspace_history(principal)
 
     deps_by_key: Dict[str, Dict[str, Any]] = {}
     for entry in history:
@@ -1955,57 +2019,54 @@ def get_supply_chain_findings():
     return {"dependencies": deps}
 
 
-def _check_target_was_scanned(target: str):
-    """Shared ownership check for the DAST findings-suppression endpoints
-    below: without this, the suppression store is an arbitrary-write
-    primitive for any target string, scanned by this server or not."""
+def _check_target_was_scanned(target: str, principal):
+    """Suppressions can only be written for targets the caller's own
+    workspace has scanned; without this the store is an arbitrary-write
+    primitive for any target string."""
     abs_dir = os.path.abspath(target) if os.path.isdir(target) else target
-    if abs_dir in scanned_targets:
+    live = {st.target for st in scans.values() if st.workspace_id == principal.workspace_id}
+    history = {h.get("target") for h in _workspace_history(principal)}
+    known = live | history
+    if target in known or abs_dir in known:
         return
-    # scanned_targets is per-process; history_db.json is what survives a
-    # restart, so suppressing a finding from an earlier session still works.
-    try:
-        with open("reports/history_db.json", "r") as f:
-            history_targets = {h.get("target") for h in json.load(f)}
-    except (OSError, ValueError):
-        history_targets = set()
-    if target not in history_targets and abs_dir not in history_targets:
-        raise HTTPException(
-            status_code=403,
-            detail="Target has not been scanned by this server; refusing to write suppression state for it.")
+    raise HTTPException(
+        status_code=403,
+        detail="Target has not been scanned by your workspace; refusing to write suppression state for it.")
 
 
-@app.post("/api/findings/suppress", dependencies=[Depends(require_scan_write_access)])
-def suppress_finding(req: FindingSuppressRequest):
+@app.post("/api/findings/suppress")
+def suppress_finding(req: FindingSuppressRequest, principal=Depends(require_scan_write_access)):
     """Marks a finding (identified by vuln_name + module + severity, the
     same granularity report_manager.py's own finding grouping uses) as a
     false positive or accepted risk for `target`. Persists across future
-    scans of this target -- see core/suppression_store.py."""
-    _check_target_was_scanned(req.target)
+    scans of this target by the same workspace -- see core/suppression_store.py."""
+    _check_target_was_scanned(req.target, principal)
     if req.status not in ("false_positive", "accepted_risk"):
         raise HTTPException(status_code=400, detail="status must be 'false_positive' or 'accepted_risk'.")
     entry = add_suppression(
         req.target, req.vuln_name, req.module, req.severity,
         status=req.status, note=req.note,
+        created_by=principal.user.email if principal.user else "api-key",
+        workspace_id=principal.workspace_id,
     )
     return {"message": "Finding suppressed for future scans.", "entry": entry}
 
 
-@app.get("/api/findings/suppressions", dependencies=[Depends(verify_api_key)])
-def get_suppressions(target: str):
+@app.get("/api/findings/suppressions")
+def get_suppressions(target: str, principal=Depends(verify_api_key)):
     """Lists current suppressions for `target`, for the UI to show which
     findings are already dismissed (and let an operator undo one)."""
-    _check_target_was_scanned(target)
-    return {"target": target, "suppressions": list_suppressions(target)}
+    _check_target_was_scanned(target, principal)
+    return {"target": target, "suppressions": list_suppressions(target, principal.workspace_id)}
 
 
-@app.delete("/api/findings/suppress/{fingerprint}", dependencies=[Depends(require_scan_write_access)])
-def unsuppress_finding(fingerprint: str, target: str):
+@app.delete("/api/findings/suppress/{fingerprint}")
+def unsuppress_finding(fingerprint: str, target: str, principal=Depends(require_scan_write_access)):
     """Undo -- a finding marked suppressed by mistake, or a risk the
     business no longer accepts, goes back to being reported on the next
     scan."""
-    _check_target_was_scanned(target)
-    removed = remove_suppression(target, fingerprint)
+    _check_target_was_scanned(target, principal)
+    removed = remove_suppression(target, fingerprint, principal.workspace_id)
     if not removed:
         raise HTTPException(status_code=404, detail="No suppression found for that target/fingerprint.")
     return {"message": "Suppression removed; this finding will be reported again on future scans."}

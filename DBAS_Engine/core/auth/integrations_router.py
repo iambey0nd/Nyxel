@@ -41,8 +41,11 @@ def _validate(type_: str, min_severity: str):
 
 
 @router.get("/api/integrations/notifications")
-def list_integrations(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return [i.to_public_dict() for i in db.query(NotificationIntegration).order_by(NotificationIntegration.created_at.desc()).all()]
+def list_integrations(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = (db.query(NotificationIntegration)
+            .filter(NotificationIntegration.workspace_id == user.workspace_id)
+            .order_by(NotificationIntegration.created_at.desc()).all())
+    return [i.to_public_dict() for i in rows]
 
 
 @router.post("/api/integrations/notifications")
@@ -57,7 +60,7 @@ def create_integration(
     except notifications.NotificationError as e:
         raise HTTPException(status_code=400, detail=str(e))
     integration = NotificationIntegration(
-        user_id=user.id, type=req.type, name=req.name.strip() or req.type.capitalize(),
+        user_id=user.id, workspace_id=user.workspace_id, type=req.type, name=req.name.strip() or req.type.capitalize(),
         url=req.url.strip(), min_severity=req.min_severity,
     )
     db.add(integration)
@@ -70,10 +73,13 @@ def create_integration(
 def update_integration(
     integration_id: str,
     req: UpdateIntegrationRequest,
-    _: User = Depends(require_role("admin", "analyst")),
+    user: User = Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
-    integration = db.query(NotificationIntegration).filter(NotificationIntegration.id == integration_id).first()
+    integration = db.query(NotificationIntegration).filter(
+        NotificationIntegration.id == integration_id,
+        NotificationIntegration.workspace_id == user.workspace_id,
+    ).first()
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found.")
     if req.name is not None:
@@ -92,10 +98,13 @@ def update_integration(
 @router.delete("/api/integrations/notifications/{integration_id}")
 def delete_integration(
     integration_id: str,
-    _: User = Depends(require_role("admin", "analyst")),
+    user: User = Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
-    integration = db.query(NotificationIntegration).filter(NotificationIntegration.id == integration_id).first()
+    integration = db.query(NotificationIntegration).filter(
+        NotificationIntegration.id == integration_id,
+        NotificationIntegration.workspace_id == user.workspace_id,
+    ).first()
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found.")
     db.delete(integration)
@@ -106,10 +115,13 @@ def delete_integration(
 @router.post("/api/integrations/notifications/{integration_id}/test")
 def test_integration(
     integration_id: str,
-    _: User = Depends(require_role("admin", "analyst")),
+    user: User = Depends(require_role("admin", "analyst")),
     db: Session = Depends(get_db),
 ):
-    integration = db.query(NotificationIntegration).filter(NotificationIntegration.id == integration_id).first()
+    integration = db.query(NotificationIntegration).filter(
+        NotificationIntegration.id == integration_id,
+        NotificationIntegration.workspace_id == user.workspace_id,
+    ).first()
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found.")
 

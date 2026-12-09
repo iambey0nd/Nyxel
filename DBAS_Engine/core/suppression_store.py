@@ -67,22 +67,46 @@ def _save_store(store: dict) -> None:
         json.dump(store, f, indent=2)
 
 
-def load_suppressed_fingerprints(target: str) -> set:
+def _key(target: str, workspace_id: Optional[str]) -> str:
+    """Store key. Suppressions belong to a workspace: one customer
+    dismissing a finding must not hide it from another customer scanning
+    the same target. Callers with no workspace (the CLI) use the bare
+    target, as before workspaces existed."""
+    return f"ws:{workspace_id}|{target}" if workspace_id else target
+
+
+def migrate_unscoped(default_workspace_id: str) -> int:
+    """Moves suppressions recorded before workspaces existed into the
+    default workspace. Run at server startup."""
+    with _LOCK:
+        store = _load_store()
+        legacy = [k for k in store if not k.startswith("ws:")]
+        for target in legacy:
+            entries = store.pop(target)
+            merged = store.setdefault(_key(target, default_workspace_id), [])
+            have = {e.get("fingerprint") for e in merged}
+            merged.extend(e for e in entries if e.get("fingerprint") not in have)
+        if legacy:
+            _save_store(store)
+        return len(legacy)
+
+
+def load_suppressed_fingerprints(target: str, workspace_id: Optional[str] = None) -> set:
     """Fingerprint set for `target` -- what report_manager.py checks
     against while compiling a fresh scan's findings."""
     store = _load_store()
-    entries = store.get(target, [])
+    entries = store.get(_key(target, workspace_id), [])
     return {e["fingerprint"] for e in entries}
 
 
-def list_suppressions(target: str) -> list:
+def list_suppressions(target: str, workspace_id: Optional[str] = None) -> list:
     store = _load_store()
-    return store.get(target, [])
+    return store.get(_key(target, workspace_id), [])
 
 
 def add_suppression(target: str, vuln_name: str, module: str, severity: str,
                      status: str = "false_positive", note: Optional[str] = None,
-                     created_by: Optional[str] = None) -> dict:
+                     created_by: Optional[str] = None, workspace_id: Optional[str] = None) -> dict:
     """Records a suppression. `status` is "false_positive" or
     "accepted_risk" -- both hide the finding from future scans the same
     way, but kept as distinct labels since they mean different things to
@@ -101,7 +125,7 @@ def add_suppression(target: str, vuln_name: str, module: str, severity: str,
     }
     with _LOCK:
         store = _load_store()
-        entries = store.setdefault(target, [])
+        entries = store.setdefault(_key(target, workspace_id), [])
         # Replace any existing entry for this exact fingerprint rather than
         # accumulating duplicates if the same finding is re-suppressed
         # (e.g. updating the note or flipping false_positive <-> accepted_risk).
@@ -111,14 +135,15 @@ def add_suppression(target: str, vuln_name: str, module: str, severity: str,
     return entry
 
 
-def remove_suppression(target: str, fingerprint: str) -> bool:
+def remove_suppression(target: str, fingerprint: str, workspace_id: Optional[str] = None) -> bool:
     """Undo -- returns True if a matching entry was actually removed."""
+    key = _key(target, workspace_id)
     with _LOCK:
         store = _load_store()
-        entries = store.get(target, [])
+        entries = store.get(key, [])
         remaining = [e for e in entries if e.get("fingerprint") != fingerprint]
         if len(remaining) == len(entries):
             return False
-        store[target] = remaining
+        store[key] = remaining
         _save_store(store)
         return True

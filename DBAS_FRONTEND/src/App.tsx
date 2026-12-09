@@ -28,6 +28,7 @@ import { FindingDetailPage } from './pages/FindingDetailPage'
 import { LoginPage } from './pages/LoginPage'
 import { AcceptInvitePage } from './pages/AcceptInvitePage'
 import { TeamPage } from './pages/TeamPage'
+import { ResetPasswordPage, VerifyEmailPage } from './pages/EmailLinkPages'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -50,6 +51,8 @@ export default function App() {
             <Route path="/pricing" element={<PricingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/accept-invite" element={<AcceptInvitePage />} />
+            <Route path="/verify-email" element={<VerifyEmailPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
 
             <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
             <Route path="/pentests" element={<ProtectedRoute><PentestsPage /></ProtectedRoute>} />

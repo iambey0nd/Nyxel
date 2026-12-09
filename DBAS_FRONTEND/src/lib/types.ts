@@ -98,6 +98,21 @@ export interface ReportFinding {
   confidence?: number
   remediation: Remediation
   compliance: CvssCompliance
+  /** Present only when the scan ran with AI validation. */
+  ai_validation?: AiValidation | null
+}
+
+export type AiVerdict = 'CONFIRMED' | 'FALSE_POSITIVE' | 'NEEDS_FOLLOW_UP' | 'UNCERTAIN' | 'UNVALIDATED'
+
+export interface AiValidation {
+  verdict: AiVerdict
+  reasoning: string
+  /** For a ruled-out finding: what protects it, and where the evidence shows it. */
+  blocking_control?: string
+  suggested_severity?: string | null
+  severity_disputed?: boolean
+  severity_rationale?: string
+  next_step?: string
 }
 
 export interface ComplianceControl {
@@ -181,13 +196,29 @@ export type PocReport = Record<string, PocEntry[]>
 
 export type Role = 'admin' | 'analyst' | 'viewer'
 
+export interface Workspace {
+  id: string
+  name: string
+  created_at: string | null
+}
+
 export interface AuthUser {
   id: string
   email: string
   name: string
   role: Role
   is_active: boolean
+  /** SaaS mode requires a verified email before scanning. */
+  email_verified: boolean
+  workspace: Workspace | null
   created_at: string
+}
+
+export interface SetupStatus {
+  setup_required: boolean
+  mode: 'saas' | 'selfhosted'
+  /** Public sign-up (SaaS mode, once the first admin exists). */
+  signup_enabled: boolean
 }
 
 export interface InviteEntry {

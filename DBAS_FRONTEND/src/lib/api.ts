@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  SetupStatus,
   DiscoveredAsset,
   DomainEntry,
   DomainVerificationMethod,
@@ -31,6 +32,23 @@ class ApiError extends Error {
   }
 }
 
+/** FastAPI sends a string for errors the app raises, but a list of
+ * {loc, msg} objects when request validation fails (e.g. an invalid email):
+ * turn that into readable text instead of "[object Object]". */
+function describeDetail(detail: unknown): string {
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    return detail
+      .map((d) => {
+        const field = Array.isArray(d?.loc) ? d.loc[d.loc.length - 1] : ''
+        const msg = typeof d?.msg === 'string' ? d.msg.replace(/^Value error, /, '') : 'is invalid'
+        return field ? `${String(field).replace(/_/g, ' ')}: ${msg}` : msg
+      })
+      .join('; ')
+  }
+  return ''
+}
+
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {})
   headers.set('Content-Type', 'application/json')
@@ -43,7 +61,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     let detail = res.statusText
     try {
       const body = await res.json()
-      detail = body.detail || detail
+      detail = describeDetail(body.detail) || detail
     } catch {
       // response wasn't JSON — fall back to statusText
     }
@@ -140,17 +158,45 @@ export const api = {
     `/api/scan/report/remediation/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
 
   // ── Auth ──────────────────────────────────────────────────────────────
-  setupRequired: () => apiFetch<{ setup_required: boolean }>('/api/auth/setup-required'),
+  setupRequired: () => apiFetch<SetupStatus>('/api/auth/setup-required'),
 
   me: () => apiFetch<AuthUser>('/api/auth/me'),
 
   login: (email: string, password: string) =>
     apiFetch<AuthUser>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
 
-  register: (email: string, name: string, password: string, inviteToken?: string, setupToken?: string) =>
+  register: (
+    email: string,
+    name: string,
+    password: string,
+    inviteToken?: string,
+    setupToken?: string,
+    workspaceName?: string,
+  ) =>
     apiFetch<AuthUser>('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email, name, password, invite_token: inviteToken || '', setup_token: setupToken || '' }),
+      body: JSON.stringify({
+        email,
+        name,
+        password,
+        invite_token: inviteToken || '',
+        setup_token: setupToken || '',
+        workspace_name: workspaceName || '',
+      }),
+    }),
+
+  verifyEmail: (token: string) =>
+    apiFetch<{ message: string }>('/api/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
+
+  resendVerification: () => apiFetch<{ message: string }>('/api/auth/resend-verification', { method: 'POST' }),
+
+  forgotPassword: (email: string) =>
+    apiFetch<{ message: string }>('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
+
+  resetPassword: (token: string, newPassword: string) =>
+    apiFetch<{ message: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password: newPassword }),
     }),
 
   logout: () => apiFetch<{ message: string }>('/api/auth/logout', { method: 'POST' }),

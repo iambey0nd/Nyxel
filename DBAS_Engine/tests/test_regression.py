@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import ipaddress
 import tempfile
 import requests
 
@@ -59,6 +60,38 @@ from core.suppression_store import add_suppression, remove_suppression, compute_
 from core.orchestrator import NyxelEngine
 import threading
 import time
+
+
+_DB_INITIALIZED = False
+
+
+def _default_workspace_id() -> str:
+    """Creates the auth tables and a default workspace if needed, and
+    returns its id. API-key callers act in the default workspace, so API
+    tests need one. Skips the calling test if Postgres isn't reachable."""
+    global _DB_INITIALIZED
+    try:
+        from core.auth.db import SessionLocal, engine, init_db
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        # Once per run: init_db's ALTER TABLEs wait on any open transaction
+        # another test class still holds.
+        if not _DB_INITIALIZED:
+            init_db()
+            _DB_INITIALIZED = True
+    except Exception as e:
+        raise unittest.SkipTest(f"Postgres dev instance not reachable ({e}).")
+    from core.auth.workspaces import create_workspace, default_workspace_id
+    db = SessionLocal()
+    try:
+        ws_id = default_workspace_id(db)
+        if not ws_id:
+            ws_id = create_workspace(db, "Regression default").id
+            db.commit()
+        return ws_id
+    finally:
+        db.close()
 
 
 class VulnAppTestCase(unittest.TestCase):
@@ -1121,11 +1154,11 @@ class TestScanWriteAccessRBAC(unittest.TestCase):
             from sqlalchemy import text
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
-            # A fresh database (e.g. CI's) has no tables until the server's
-            # startup hook runs; this test never starts the server.
-            init_db()
         except Exception as e:
             raise unittest.SkipTest(f"Postgres dev instance not reachable ({e}) -- skipping RBAC integration test.")
+        # A fresh database (e.g. CI's) has no tables until the server's
+        # startup hook runs; this test never starts the server.
+        _default_workspace_id()
 
         from core.auth.models import User
         from core.auth.security import hash_password
@@ -1141,7 +1174,8 @@ class TestScanWriteAccessRBAC(unittest.TestCase):
                 cls.db.delete(existing)
                 cls.db.commit()
             u = User(id=uuid.uuid4().hex, email=email, name="Regression Test",
-                      hashed_password=hash_password(cls.password), role=role, is_active=True)
+                      hashed_password=hash_password(cls.password), role=role, is_active=True,
+                      workspace_id=_default_workspace_id())
             cls.db.add(u)
         cls.db.commit()
 
@@ -1297,6 +1331,7 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
     """
 
     def setUp(self):
+        self.ws_id = _default_workspace_id()
         self._env = mock.patch.dict(os.environ, {"DBAS_API_KEY": "regression-test-key"})
         self._env.start()
 
@@ -1312,6 +1347,7 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
         state.status = "running"
         state.target = "/Users/test/DBAS_Engine/uploads/fake-uuid/codebase"
         state.codebase_filename = "jaimilshah/some-repo@main"
+        state.workspace_id = self.ws_id
         server_module.scans[scan_id] = state
         try:
             client = TestClient(server_module.app)
@@ -1331,6 +1367,7 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
         state = server_module.ScanState(scan_id)
         state.status = "running"
         state.target = "http://example.com"
+        state.workspace_id = self.ws_id
         server_module.scans[scan_id] = state
         try:
             client = TestClient(server_module.app)
@@ -1339,6 +1376,284 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
             self.assertIsNone(r.json()["codebase_filename"])
         finally:
             del server_module.scans[scan_id]
+
+
+class TestWorkspaceIsolation(unittest.TestCase):
+    """Multi-tenancy: every customer's scans, reports, team, domains,
+    uploads and suppressions must be invisible to every other workspace,
+    and SaaS sign-up / email verification / password reset must work.
+    Needs the dev Postgres instance; skips if it isn't reachable."""
+
+    PASSWORD = "IsolationTest123!"
+
+    @classmethod
+    def setUpClass(cls):
+        _default_workspace_id()
+        from core.auth.db import SessionLocal
+        from core.auth.models import User
+        from core.auth.security import hash_password
+        from core.auth.workspaces import create_workspace
+        import uuid
+        cls.db = SessionLocal()
+        cls.tag = uuid.uuid4().hex[:8]
+        cls.ws_a = create_workspace(cls.db, f"Isolation A {cls.tag}")
+        cls.ws_b = create_workspace(cls.db, f"Isolation B {cls.tag}")
+        cls.user_a = User(email=f"iso-a-{cls.tag}@example.com", name="A", role="admin",
+                          hashed_password=hash_password(cls.PASSWORD), workspace_id=cls.ws_a.id,
+                          email_verified_at=datetime.now().astimezone())
+        cls.user_b = User(email=f"iso-b-{cls.tag}@example.com", name="B", role="admin",
+                          hashed_password=hash_password(cls.PASSWORD), workspace_id=cls.ws_b.id,
+                          email_verified_at=datetime.now().astimezone())
+        cls.db.add_all([cls.user_a, cls.user_b])
+        cls.db.commit()
+        for obj in (cls.ws_a, cls.ws_b, cls.user_a, cls.user_b):
+            cls.db.refresh(obj)
+        cls.db.commit()  # never leave a transaction open between tests
+        import server as server_module
+        cls.server = server_module
+
+    def tearDown(self):
+        self.db.commit()
+
+    @classmethod
+    def tearDownClass(cls):
+        if not hasattr(cls, "db"):
+            return
+        from core.auth.models import User, Workspace, ScanRecord, Domain, Invite, EmailToken
+        ws_ids = [cls.ws_a.id, cls.ws_b.id] + list(getattr(cls, "extra_ws", []))
+        users = cls.db.query(User).filter(User.workspace_id.in_(ws_ids)).all()
+        user_ids = [u.id for u in users]
+        cls.db.query(EmailToken).filter(EmailToken.user_id.in_(user_ids)).delete(synchronize_session=False)
+        cls.db.query(ScanRecord).filter(ScanRecord.workspace_id.in_(ws_ids)).delete(synchronize_session=False)
+        cls.db.query(Domain).filter(Domain.workspace_id.in_(ws_ids)).delete(synchronize_session=False)
+        cls.db.query(Invite).filter(Invite.workspace_id.in_(ws_ids)).delete(synchronize_session=False)
+        for u in users:
+            cls.db.delete(u)
+        cls.db.flush()
+        cls.db.query(Workspace).filter(Workspace.id.in_(ws_ids)).delete(synchronize_session=False)
+        cls.db.commit()
+        cls.db.close()
+
+    def _client_for(self, user):
+        from fastapi.testclient import TestClient
+        from core.auth.security import create_access_token
+        client = TestClient(self.server.app)
+        client.cookies.set("dbas_session", create_access_token(user.id, user.role, user.sessions_valid_after))
+        return client
+
+    def _add_record(self, workspace_id, scan_id, report_pdf):
+        from core.auth.models import ScanRecord
+        self.db.add(ScanRecord(scan_id=scan_id, workspace_id=workspace_id, scan_type="DAST",
+                               target="http://example.com",
+                               entry={"scan_id": scan_id, "target": "http://example.com",
+                                      "timestamp": "2026-12-01 10:00:00", "findings": [],
+                                      "report_pdf": report_pdf}))
+        self.db.commit()
+
+    def test_scan_history_and_reports_are_private_to_the_workspace(self):
+        scan_id = f"iso-scan-{self.tag}"
+        report = f"dbas_report_iso_{self.tag}.pdf"
+        path = os.path.join("reports", report)
+        with open(path, "wb") as f:
+            f.write(b"%PDF-1.4 isolation test")
+        try:
+            self._add_record(self.ws_a.id, scan_id, report)
+            a, b = self._client_for(self.user_a), self._client_for(self.user_b)
+            self.assertIn(scan_id, [h["scan_id"] for h in a.get("/api/scan/history").json()])
+            self.assertNotIn(scan_id, [h["scan_id"] for h in b.get("/api/scan/history").json()])
+            self.assertEqual(a.get(f"/api/scan/history/{scan_id}").status_code, 200)
+            self.assertEqual(b.get(f"/api/scan/history/{scan_id}").status_code, 404)
+            self.assertEqual(a.get(f"/api/scan/report/latest?file={report}").status_code, 200)
+            self.assertEqual(b.get(f"/api/scan/report/latest?file={report}").status_code, 404)
+            # B's "latest report" must never fall back to A's file.
+            r = b.get("/api/scan/report/latest")
+            self.assertTrue(r.status_code == 404 or report not in r.headers.get("content-disposition", ""))
+        finally:
+            os.remove(path)
+
+    def test_live_scan_is_private_to_the_workspace(self):
+        scan_id = f"iso-live-{self.tag}"
+        state = self.server.ScanState(scan_id)
+        state.status = "running"
+        state.workspace_id = self.ws_a.id
+        self.server.scans[scan_id] = state
+        try:
+            b = self._client_for(self.user_b)
+            self.assertEqual(b.get(f"/api/scan/status?scan_id={scan_id}").status_code, 404)
+            self.assertEqual(b.post(f"/api/scan/stop?scan_id={scan_id}").status_code, 404)
+            self.assertEqual(state.status, "running")
+            self.assertEqual(self._client_for(self.user_a).get(f"/api/scan/status?scan_id={scan_id}").status_code, 200)
+        finally:
+            del self.server.scans[scan_id]
+
+    def test_team_management_is_private_to_the_workspace(self):
+        b = self._client_for(self.user_b)
+        emails = [u["email"] for u in b.get("/api/team/users").json()]
+        self.assertIn(self.user_b.email, emails)
+        self.assertNotIn(self.user_a.email, emails)
+        self.assertEqual(b.patch(f"/api/team/users/{self.user_a.id}/role", json={"role": "viewer"}).status_code, 404)
+        self.assertEqual(b.delete(f"/api/team/users/{self.user_a.id}").status_code, 404)
+        self.db.refresh(self.user_a)
+        self.assertEqual(self.user_a.role, "admin")
+        self.assertTrue(self.user_a.is_active)
+
+    def test_a_domain_verified_by_one_workspace_does_not_authorize_another(self):
+        from core.auth.models import Domain
+        host = f"iso-{self.tag}.example.com"
+        self.db.add(Domain(hostname=host, owner_id=self.user_a.id, workspace_id=self.ws_a.id,
+                           verification_token="t", verified=True, verification_method="dns",
+                           verified_at=datetime.now().astimezone()))
+        self.db.commit()
+        b = self._client_for(self.user_b)
+        self.assertNotIn(host, [d["hostname"] for d in b.get("/api/domains").json()])
+        with mock.patch("core.target_policy._resolve", return_value=[ipaddress.ip_address("93.184.216.34")]):
+            r = b.post("/api/scan/start", json={"target": f"http://{host}", "intelligent_mode": False})
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("not a verified domain", r.json()["detail"])
+
+    def test_another_workspaces_upload_cannot_be_scanned(self):
+        import io, zipfile as zf
+        buf = io.BytesIO()
+        with zf.ZipFile(buf, "w") as z:
+            z.writestr("app.py", "print('hi')\n")
+        a = self._client_for(self.user_a)
+        r = a.post("/api/scan/upload-codebase", files={"file": ("app.zip", buf.getvalue(), "application/zip")})
+        self.assertEqual(r.status_code, 200, r.text)
+        path = r.json()["path"]
+        try:
+            b = self._client_for(self.user_b)
+            r = b.post("/api/scan/start", json={"target": path, "scan_mode": "SAST", "modules": ["Codebase Scanner"]})
+            self.assertEqual(r.status_code, 404)
+        finally:
+            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+    def test_suppressions_are_private_to_the_workspace(self):
+        self._add_record(self.ws_a.id, f"iso-supp-{self.tag}", "")
+        b = self._client_for(self.user_b)
+        r = b.post("/api/findings/suppress", json={
+            "target": "http://example.com", "vuln_name": "Reflected_XSS",
+            "module": "XSS Scanner", "severity": "Medium"})
+        # B never scanned that target.
+        if r.status_code == 200:
+            # B may have its own record for the same target in a shared DB;
+            # then the entry must at least be stored under B, not A.
+            from core.suppression_store import list_suppressions
+            self.assertEqual(list_suppressions("http://example.com", self.ws_a.id), [])
+        else:
+            self.assertEqual(r.status_code, 403)
+
+    def test_selfhosted_mode_rejects_public_signup(self):
+        from fastapi.testclient import TestClient
+        with mock.patch.dict(os.environ, {"NYXEL_MODE": ""}):
+            r = TestClient(self.server.app).post("/api/auth/register", json={
+                "email": f"iso-nosignup-{self.tag}@example.com", "name": "X", "password": "LongEnough123"})
+        self.assertEqual(r.status_code, 403)
+
+    def test_saas_signup_verification_and_password_reset(self):
+        from fastapi.testclient import TestClient
+        from core.auth.models import User
+        sent = []
+        email = f"iso-saas-{self.tag}@example.com"
+        with mock.patch.dict(os.environ, {"NYXEL_MODE": "saas"}), \
+                mock.patch("core.emailer.send_email", side_effect=lambda to, subj, body: sent.append(body)):
+            client = TestClient(self.server.app)
+            r = client.post("/api/auth/register", json={
+                "email": email, "name": "Saas User", "password": "LongEnough123"})
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            self.assertFalse(body["email_verified"])
+            self.assertEqual(body["role"], "admin")
+            self.assertNotIn(body["workspace"]["id"], (self.ws_a.id, self.ws_b.id))
+            self.__class__.extra_ws = [body["workspace"]["id"]]
+
+            # Unverified: no scanning yet.
+            r = client.post("/api/scan/start", json={"target": "http://example.com", "intelligent_mode": False})
+            self.assertEqual(r.status_code, 403)
+            self.assertIn("Verify your email", r.json()["detail"])
+
+            token = sent[-1].split("token=")[1].split()[0]
+            self.assertEqual(client.post("/api/auth/verify-email", json={"token": token}).status_code, 200)
+            # One-time use.
+            self.assertEqual(client.post("/api/auth/verify-email", json={"token": token}).status_code, 400)
+            self.assertTrue(client.get("/api/auth/me").json()["email_verified"])
+
+            # Internal targets are refused in SaaS mode whatever the lab flag says.
+            with mock.patch.dict(os.environ, {"DBAS_ALLOW_INTERNAL_TARGETS": "1"}):
+                r = client.post("/api/scan/start", json={
+                    "target": "http://127.0.0.1:8080", "confirm_authorized": "x", "intelligent_mode": False})
+            self.assertEqual(r.status_code, 403)
+
+            # Password reset: unknown emails get the same answer.
+            self.assertEqual(client.post("/api/auth/forgot-password", json={"email": f"nobody-{self.tag}@example.com"}).status_code, 200)
+            n = len(sent)
+            self.assertEqual(client.post("/api/auth/forgot-password", json={"email": email}).status_code, 200)
+            self.assertEqual(len(sent), n + 1)
+            reset_token = sent[-1].split("token=")[1].split()[0]
+            r = client.post("/api/auth/reset-password", json={"token": reset_token, "new_password": "NewPassword456"})
+            self.assertEqual(r.status_code, 200, r.text)
+            # The reset ends existing sessions.
+            self.assertEqual(client.get("/api/auth/me").status_code, 401)
+            self.assertEqual(client.post("/api/auth/reset-password", json={"token": reset_token, "new_password": "Another789xx"}).status_code, 400)
+            fresh = TestClient(self.server.app)
+            self.assertEqual(fresh.post("/api/auth/login", json={"email": email, "password": "NewPassword456"}).status_code, 200)
+        self.db.expire_all()
+        self.assertIsNotNone(self.db.query(User).filter(User.email == email).first().email_verified_at)
+
+
+class TestAIReviewVerdicts(unittest.TestCase):
+    """AI review closes each finding as confirmed, ruled out (only with a
+    named protecting control), or needs follow-up, and can dispute the
+    severity without rewriting it. Also: current Claude models return a
+    thinking block before the text, and the verdict must still be read."""
+
+    def test_dismissal_without_a_named_control_stays_open(self):
+        from core.llm_validator import LLMValidator
+        r = LLMValidator._normalize({"verdict": "FALSE_POSITIVE", "reasoning": "looks generic"}, "High")
+        self.assertEqual(r["verdict"], "NEEDS_FOLLOW_UP")
+        r = LLMValidator._normalize({"verdict": "FALSE_POSITIVE", "reasoning": "encoded",
+                                     "blocking_control": "payload is HTML-encoded in the response"}, "High")
+        self.assertEqual(r["verdict"], "FALSE_POSITIVE")
+        self.assertEqual(r["next_step"], "")
+
+    def test_old_and_unknown_verdicts_map_to_follow_up(self):
+        from core.llm_validator import LLMValidator
+        self.assertEqual(LLMValidator._normalize({"verdict": "UNCERTAIN"}, "Low")["verdict"], "NEEDS_FOLLOW_UP")
+        self.assertEqual(LLMValidator._normalize({"verdict": "maybe"}, "Low")["verdict"], "NEEDS_FOLLOW_UP")
+
+    def test_severity_dispute_is_flagged_not_applied(self):
+        from core.llm_validator import LLMValidator
+        r = LLMValidator._normalize({"verdict": "CONFIRMED", "suggested_severity": "medium"}, "Critical")
+        self.assertTrue(r["severity_disputed"])
+        self.assertEqual(r["suggested_severity"], "Medium")
+        r = LLMValidator._normalize({"verdict": "CONFIRMED", "suggested_severity": "High"}, "High")
+        self.assertFalse(r["severity_disputed"])
+
+    def test_anthropic_response_with_thinking_block_is_parsed(self):
+        from core.llm_validator import LLMValidator
+        body = {"stop_reason": "end_turn", "content": [
+            {"type": "thinking", "thinking": ""},
+            {"type": "text", "text": '{"verdict": "CONFIRMED", "reasoning": "payload reflected unencoded", '
+                                     '"suggested_severity": "Medium"}'},
+        ]}
+        fake = mock.Mock()
+        fake.json.return_value = body
+        fake.raise_for_status.return_value = None
+        with mock.patch("core.llm_validator.requests.post", return_value=fake):
+            r = LLMValidator(provider="anthropic", api_key="k").validate("Reflected_XSS", {}, "x", "Medium")
+        self.assertEqual(r["verdict"], "CONFIRMED")
+
+    def test_summary_counts_review_outcomes(self):
+        class FakeValidator:
+            def validate(self, name, request_data, metric, severity):
+                return {"Reflected_XSS": {"verdict": "CONFIRMED", "reasoning": ""},
+                        "Open_Redirect": {"verdict": "NEEDS_FOLLOW_UP", "reasoning": ""}}[name]
+        rm = ReportManager(output_dir=tempfile.mkdtemp(), llm_validator=FakeValidator())
+        pocs = {"XSS Scanner": [{"vulnerability": "Reflected_XSS", "severity": "Medium", "metric": "m", "request_data": {}}],
+                "Open Redirect Checker": [{"vulnerability": "Open_Redirect", "severity": "Low", "metric": "m", "request_data": {}}]}
+        summary, _ = rm._compile_executive_summary(pocs, f"http://ai-review-{os.getpid()}.example.com")
+        self.assertEqual(summary["ai_review"]["confirmed"], 1)
+        self.assertEqual(summary["ai_review"]["needs_follow_up"], 1)
+        self.assertIn("need manual follow-up", summary["summary_text"])
 
 
 if __name__ == "__main__":
@@ -1363,6 +1678,7 @@ class TestDeploymentHardening(unittest.TestCase):
     KEY = "regression-test-key"
 
     def setUp(self):
+        self.ws_id = _default_workspace_id()
         self._env = mock.patch.dict(os.environ, {"DBAS_API_KEY": self.KEY})
         self._env.start()
         os.environ.pop("DBAS_ALLOW_INTERNAL_TARGETS", None)
@@ -1455,9 +1771,9 @@ class TestSessionRevocation(unittest.TestCase):
             from sqlalchemy import text
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
-            init_db()
         except Exception as e:
             raise unittest.SkipTest(f"Postgres dev instance not reachable ({e}).")
+        _default_workspace_id()
         from core.auth.db import SessionLocal
         from core.auth.models import User
         from core.auth.security import hash_password
@@ -1468,7 +1784,8 @@ class TestSessionRevocation(unittest.TestCase):
             cls.db.delete(existing)
             cls.db.commit()
         cls.db.add(User(id=uuid.uuid4().hex, email=cls.EMAIL, name="Revocation Test",
-                        hashed_password=hash_password(cls.PASSWORD), role="analyst", is_active=True))
+                        hashed_password=hash_password(cls.PASSWORD), role="analyst", is_active=True,
+                        workspace_id=_default_workspace_id()))
         cls.db.commit()
 
     @classmethod

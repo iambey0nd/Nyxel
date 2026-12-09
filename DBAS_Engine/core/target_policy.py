@@ -61,6 +61,11 @@ def is_valid_host(host: str) -> bool:
 
 
 def internal_targets_allowed() -> bool:
+    from core.mode import is_saas
+    # A public multi-tenant service must never let customers aim it at its
+    # own network, whatever the operator's lab setting says.
+    if is_saas():
+        return False
     return os.getenv("DBAS_ALLOW_INTERNAL_TARGETS", "").strip().lower() in ("1", "true", "yes")
 
 

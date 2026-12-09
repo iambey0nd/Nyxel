@@ -1,18 +1,21 @@
 """
 Auth + Team Management API routes.
 
-No email sending exists anywhere in this codebase, and building a fake
-"invite sent" flow that silently does nothing would be exactly the kind of
-dishonest placeholder this project has deliberately avoided elsewhere (see
-distributed_attack_assessor.py, breaking_point_analyzer.py). Instead,
-POST /api/team/invite returns the invite link directly in the response —
-the inviting admin copies and sends it themselves. Wiring up real email
-delivery is a reasonable follow-up, not something to fake here.
+Registration paths:
+  - the very first account: needs the console setup token, creates the
+    default workspace, becomes its admin
+  - with an invite: joins the inviting workspace with the invite's role
+  - SaaS mode only, with neither: public sign-up, creates a new workspace
+    owned by the new user, who must verify their email before scanning
+
+Emails (verification, password reset, invites) go through core/emailer.py,
+which prints them to the console when SMTP isn't configured. Invite links
+are also returned in the API response so an admin can always copy one.
 """
 import hmac
 import os
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr
@@ -23,7 +26,10 @@ from .db import get_db
 from .models import User, Invite, RevokedToken, ROLES
 from .security import hash_password, verify_password, create_access_token, decode_access_token
 from .dependencies import get_current_user, require_role, SESSION_COOKIE_NAME
+from .workspaces import create_workspace, issue_email_token, consume_email_token
 from ..rate_limit import limiter
+from ..mode import is_saas, mode
+from .. import emailer
 
 router = APIRouter()
 
@@ -73,6 +79,39 @@ class RegisterRequest(BaseModel):
     password: str
     invite_token: str = ""
     setup_token: str = ""
+    workspace_name: str = ""
+
+
+VERIFY_TTL = timedelta(days=2)
+RESET_TTL = timedelta(hours=1)
+MIN_PASSWORD_LENGTH = 8
+
+
+def _send_verification_email(db: Session, user: User) -> None:
+    token = issue_email_token(db, user, "verify_email", VERIFY_TTL)
+    db.commit()
+    link = f"{emailer.frontend_url()}/verify-email?token={token}"
+    try:
+        emailer.send_email(
+            user.email, "Verify your Nyxel email address",
+            f"Hi {user.name},\n\nConfirm your email address to start running scans:\n\n{link}\n\n"
+            f"The link expires in 48 hours. If you didn't create a Nyxel account, ignore this email.\n",
+        )
+    except emailer.EmailError as e:
+        print(f"[!] Verification email to user {user.id} failed: {e}")
+
+
+class TokenRequest(BaseModel):
+    token: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
 
 
 class LoginRequest(BaseModel):
@@ -101,14 +140,16 @@ class PasswordChangeRequest(BaseModel):
 @router.post("/api/auth/register")
 @limiter.limit("10/minute")
 def register(request: Request, req: RegisterRequest, response: Response, db: Session = Depends(get_db)):
-    if len(req.password) < 8:
-        raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
+    if len(req.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
 
     existing = db.query(User).filter(User.email == req.email.lower()).first()
     if existing:
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
 
     is_first_user = db.query(User).count() == 0
+    now = datetime.now(timezone.utc)
+    needs_verification = False
 
     if is_first_user:
         # Bootstrap: the very first account on a fresh install becomes admin.
@@ -119,30 +160,48 @@ def register(request: Request, req: RegisterRequest, response: Response, db: Ses
                 status_code=403,
                 detail="Enter the setup token printed in the Nyxel server console.",
             )
+        workspace = create_workspace(db, req.workspace_name or os.getenv("NYXEL_DEFAULT_WORKSPACE_NAME", "Default workspace"))
         role = "admin"
-    else:
-        if not req.invite_token:
-            raise HTTPException(
-                status_code=403,
-                detail="Registration requires an invite. Ask an admin to invite you.",
-            )
+    elif req.invite_token:
         invite = db.query(Invite).filter(Invite.token == req.invite_token).first()
         if not invite or not invite.is_valid():
             raise HTTPException(status_code=400, detail="Invite link is invalid or has expired.")
         if invite.email.lower() != req.email.lower():
             raise HTTPException(status_code=400, detail="This invite was issued for a different email address.")
+        workspace = invite.workspace
+        if workspace is None:
+            raise HTTPException(status_code=400, detail="Invite link is invalid or has expired.")
         role = invite.role
-        invite.accepted_at = datetime.now(timezone.utc)
+        invite.accepted_at = now
+    elif is_saas():
+        # Public sign-up: a new workspace the user owns. The inbox hasn't
+        # been proven yet, so scanning waits for the emailed link.
+        workspace = create_workspace(db, req.workspace_name or f"{req.name.strip() or req.email.split('@')[0]}'s workspace")
+        role = "admin"
+        needs_verification = True
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="Registration requires an invite. Ask an admin to invite you.",
+        )
 
     user = User(
         email=req.email.lower(),
         name=req.name.strip() or req.email.split("@")[0],
         hashed_password=hash_password(req.password),
         role=role,
+        workspace_id=workspace.id,
+        # The setup token and an invite link both came through a channel
+        # the operator/admin chose for this address; a public sign-up
+        # proves its inbox by clicking the emailed link.
+        email_verified_at=None if needs_verification else now,
     )
     db.add(user)
     db.commit()
     db.refresh(user)
+
+    if needs_verification:
+        _send_verification_email(db, user)
 
     token = create_access_token(user.id, user.role, user.sessions_valid_after)
     _set_session_cookie(request, response, token)
@@ -221,8 +280,75 @@ def change_password(
 @router.get("/api/auth/setup-required")
 def setup_required(db: Session = Depends(get_db)):
     """Lets the frontend distinguish 'show login' vs 'show first-admin setup'
-    without needing to be authenticated to ask."""
-    return {"setup_required": db.query(User).count() == 0}
+    (and whether public sign-up exists) without being authenticated."""
+    needs_setup = db.query(User).count() == 0
+    return {
+        "setup_required": needs_setup,
+        "mode": mode(),
+        "signup_enabled": is_saas() and not needs_setup,
+    }
+
+
+@router.post("/api/auth/verify-email")
+@limiter.limit("20/minute")
+def verify_email(request: Request, req: TokenRequest, db: Session = Depends(get_db)):
+    user = consume_email_token(db, req.token, "verify_email")
+    if not user:
+        raise HTTPException(status_code=400, detail="This verification link is invalid or has expired.")
+    if user.email_verified_at is None:
+        user.email_verified_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"message": "Email verified."}
+
+
+@router.post("/api/auth/resend-verification")
+@limiter.limit("3/minute")
+def resend_verification(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.email_verified_at is not None:
+        return {"message": "Your email is already verified."}
+    _send_verification_email(db, user)
+    return {"message": "Verification email sent."}
+
+
+@router.post("/api/auth/forgot-password")
+@limiter.limit("5/minute")
+def forgot_password(request: Request, req: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    # Same response whether or not the account exists: this must not tell
+    # a stranger which emails have accounts.
+    user = db.query(User).filter(User.email == req.email.lower()).first()
+    if user and user.is_active:
+        token = issue_email_token(db, user, "reset_password", RESET_TTL)
+        db.commit()
+        link = f"{emailer.frontend_url()}/reset-password?token={token}"
+        try:
+            emailer.send_email(
+                user.email, "Reset your Nyxel password",
+                f"Hi {user.name},\n\nSomeone asked to reset the password for this Nyxel account. "
+                f"To choose a new password, open:\n\n{link}\n\nThe link expires in 1 hour. "
+                f"If this wasn't you, ignore this email; your password hasn't changed.\n",
+            )
+        except emailer.EmailError as e:
+            print(f"[!] Password reset email to user {user.id} failed: {e}")
+    return {"message": "If an account exists for that email, a reset link has been sent."}
+
+
+@router.post("/api/auth/reset-password")
+@limiter.limit("10/minute")
+def reset_password(request: Request, req: ResetPasswordRequest, db: Session = Depends(get_db)):
+    if len(req.new_password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
+    user = consume_email_token(db, req.token, "reset_password")
+    if not user or not user.is_active:
+        raise HTTPException(status_code=400, detail="This reset link is invalid or has expired.")
+    now = datetime.now(timezone.utc)
+    user.hashed_password = hash_password(req.new_password)
+    # Every existing session ends, including one an attacker might hold.
+    user.sessions_valid_after = now
+    # Opening the emailed link proves the inbox, same as verification.
+    if user.email_verified_at is None:
+        user.email_verified_at = now
+    db.commit()
+    return {"message": "Password updated. Log in with your new password."}
 
 
 @router.get("/api/auth/invite/{token}")
@@ -239,13 +365,16 @@ def get_invite(token: str, db: Session = Depends(get_db)):
 # ── Team Management (admin only) ────────────────────────────────────────────
 
 @router.get("/api/team/users")
-def list_users(_: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
-    return [u.to_public_dict() for u in db.query(User).order_by(User.created_at).all()]
+def list_users(admin: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    users = db.query(User).filter(User.workspace_id == admin.workspace_id).order_by(User.created_at).all()
+    return [u.to_public_dict() for u in users]
 
 
 @router.get("/api/team/invites")
-def list_invites(_: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
-    invites = db.query(Invite).filter(Invite.accepted_at.is_(None)).order_by(Invite.created_at.desc()).all()
+def list_invites(admin: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    invites = (db.query(Invite)
+               .filter(Invite.workspace_id == admin.workspace_id, Invite.accepted_at.is_(None))
+               .order_by(Invite.created_at.desc()).all())
     return [i.to_public_dict() for i in invites if i.is_valid()]
 
 
@@ -260,10 +389,22 @@ def create_invite(
     if db.query(User).filter(User.email == req.email.lower()).first():
         raise HTTPException(status_code=409, detail="This email already has an account.")
 
-    invite = Invite(email=req.email.lower(), role=req.role, invited_by_id=admin.id)
+    invite = Invite(email=req.email.lower(), role=req.role, invited_by_id=admin.id, workspace_id=admin.workspace_id)
     db.add(invite)
     db.commit()
     db.refresh(invite)
+
+    if emailer.email_configured():
+        link = f"{emailer.frontend_url()}/accept-invite?token={invite.token}"
+        ws_name = admin.workspace.name if admin.workspace else "Nyxel"
+        try:
+            emailer.send_email(
+                invite.email, f"{admin.name} invited you to {ws_name} on Nyxel",
+                f"{admin.name} invited you to join the {ws_name} workspace on Nyxel as {invite.role}.\n\n"
+                f"Accept the invite:\n\n{link}\n\nThe link expires in 7 days.\n",
+            )
+        except emailer.EmailError as e:
+            print(f"[!] Invite email failed: {e}")
 
     return {
         **invite.to_public_dict(),
@@ -274,8 +415,8 @@ def create_invite(
 
 
 @router.delete("/api/team/invites/{invite_id}")
-def revoke_invite(invite_id: str, _: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
-    invite = db.query(Invite).filter(Invite.id == invite_id).first()
+def revoke_invite(invite_id: str, admin: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    invite = db.query(Invite).filter(Invite.id == invite_id, Invite.workspace_id == admin.workspace_id).first()
     if not invite:
         raise HTTPException(status_code=404, detail="Invite not found.")
     db.delete(invite)
@@ -294,7 +435,7 @@ def change_role(
         raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(ROLES)}")
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="You can't change your own role — ask another admin.")
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id, User.workspace_id == admin.workspace_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     target.role = req.role
@@ -306,7 +447,7 @@ def change_role(
 def deactivate_user(user_id: str, admin: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="You can't deactivate your own account.")
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id, User.workspace_id == admin.workspace_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     target.is_active = False

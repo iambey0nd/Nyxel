@@ -74,7 +74,10 @@ class NyxelEngine:
         self.target = target
         self.config = config or {}
         self.poc_generator = POCGenerator()
-        self.report_manager = ReportManager(llm_validator=self._build_llm_validator())
+        self.report_manager = ReportManager(
+            llm_validator=self._build_llm_validator(),
+            workspace_id=self.config.get("workspace_id"),
+        )
         self.modules_to_run = []
 
     def register_module(self, module_instance):

@@ -114,6 +114,13 @@ python DBAS_Engine/cli.py --target http://localhost:5000/login --login-flow logi
 
 Every API route requires a login session or an `X-API-Key` header. On first start, the server prints a one-time setup token to the console; the dashboard asks for it when you create the first (admin) account.
 
+Nyxel runs in one of two modes:
+
+- **Self-hosted** (default): one team. Teammates join by invite from the Team page.
+- **Hosted / SaaS** (`NYXEL_MODE=saas`): anyone can sign up and gets their own private workspace (scans, reports, domains and team are invisible to other workspaces). Email must be verified before scanning, and only verified public domains can be targeted. Configure SMTP (`NYXEL_SMTP_*`) so verification and password-reset emails are actually sent.
+
+Forgotten passwords can be reset from the sign-in page in both modes (without SMTP, the reset link is printed in the server console).
+
 Before exposing Nyxel beyond your own machine, read the deployment settings and security notes in **[OPERATIONS.md](OPERATIONS.md)** — in particular, do **not** set `DBAS_ALLOW_INTERNAL_TARGETS` on a hosted server, and never put `DBAS_API_KEY` into the frontend build.
 
 See **[OPERATIONS.md](OPERATIONS.md)** for the day-2 runbook: health checks, logs, backing up/restoring the auth database, and common failure modes.

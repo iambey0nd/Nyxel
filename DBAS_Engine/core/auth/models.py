@@ -12,7 +12,8 @@ import uuid
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey
+from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.types import TypeDecorator
 
@@ -41,10 +42,32 @@ def _uuid() -> str:
     return uuid.uuid4().hex
 
 
+class Workspace(Base):
+    """A customer's tenant: its members, scans, domains, integrations and
+    (later) credits. In self-hosted mode there is exactly one, created for
+    the existing team on first start; in SaaS mode every sign-up creates
+    one. Every row that belongs to a customer carries workspace_id, and
+    every read filters on it."""
+    __tablename__ = "workspaces"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    name = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    def to_public_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class User(Base):
     __tablename__ = "users"
 
     id = Column(String, primary_key=True, default=_uuid)
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=True, index=True)
+    workspace = relationship("Workspace")
     email = Column(String, unique=True, nullable=False, index=True)
     name = Column(String, nullable=False)
     hashed_password = Column(String, nullable=False)
@@ -54,6 +77,10 @@ class User(Base):
     # Session tokens issued before this moment are rejected -- set on
     # password change so a stolen session can't outlive the password reset.
     sessions_valid_after = Column(DateTime(timezone=True), nullable=True)
+    # None until the user clicks the emailed link. SaaS mode requires it
+    # before scanning; accounts that existed before this column are marked
+    # verified by init_db.
+    email_verified_at = Column(DateTime(timezone=True), nullable=True)
 
     def to_public_dict(self) -> dict:
         """Never include hashed_password — this is what any API response
@@ -64,8 +91,43 @@ class User(Base):
             "name": self.name,
             "role": self.role,
             "is_active": self.is_active,
+            "email_verified": self.email_verified_at is not None,
+            "workspace": self.workspace.to_public_dict() if self.workspace else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class EmailToken(Base):
+    """One-time link tokens for email verification and password reset.
+    Only a SHA-256 of the token is stored, so a database leak can't be
+    turned into account takeovers."""
+    __tablename__ = "email_tokens"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    purpose = Column(String, nullable=False)  # "verify_email" | "reset_password"
+    token_hash = Column(String, unique=True, nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ScanRecord(Base):
+    """Which workspace a finished scan belongs to, plus its history entry.
+
+    report_manager.py still writes reports/history_db.json (the CLI depends
+    on it); the server copies each finished dashboard scan's entry here
+    with its owner, and every history/report/asset endpoint reads from
+    this table filtered by workspace instead of from the shared file."""
+    __tablename__ = "scan_records"
+
+    scan_id = Column(String, primary_key=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    created_by_id = Column(String, ForeignKey("users.id"), nullable=True)
+    scan_type = Column(String, nullable=True)  # DAST | NETWORK | SAST
+    target = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    entry = Column(JSONB, nullable=False)
 
 
 class RevokedToken(Base):
@@ -84,8 +146,10 @@ class Invite(Base):
     email = Column(String, nullable=False, index=True)
     role = Column(String, nullable=False, default="viewer")
     token = Column(String, unique=True, nullable=False, default=lambda: secrets.token_urlsafe(32))
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=True, index=True)
+    workspace = relationship("Workspace")
     invited_by_id = Column(String, ForeignKey("users.id"), nullable=True)
-    invited_by = relationship("User")
+    invited_by = relationship("User", foreign_keys=[invited_by_id])
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     expires_at = Column(
         DateTime(timezone=True),
@@ -132,9 +196,13 @@ class Domain(Base):
     still go through the existing self-declared/signed-file authorization.
     """
     __tablename__ = "domains"
+    # Verification is per workspace: one customer proving example.com must
+    # not let another customer scan it.
+    __table_args__ = (UniqueConstraint("workspace_id", "hostname", name="uq_domains_workspace_hostname"),)
 
     id = Column(String, primary_key=True, default=_uuid)
-    hostname = Column(String, unique=True, nullable=False, index=True)
+    hostname = Column(String, nullable=False, index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=True, index=True)
     owner_id = Column(String, ForeignKey("users.id"), nullable=False)
     owner = relationship("User")
     verification_token = Column(String, nullable=False, default=lambda: secrets.token_hex(16))
@@ -226,6 +294,7 @@ class NotificationIntegration(Base):
     __tablename__ = "notification_integrations"
 
     id = Column(String, primary_key=True, default=_uuid)
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=True, index=True)
     user_id = Column(String, ForeignKey("users.id"), nullable=False)
     user = relationship("User")
     type = Column(String, nullable=False)  # "slack" | "webhook"

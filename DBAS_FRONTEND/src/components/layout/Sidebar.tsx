@@ -147,7 +147,10 @@ export function Sidebar() {
             </div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-[13px] font-medium text-text">{user.name}</p>
-              <p className="truncate text-[10px] capitalize text-text-muted">{user.role}</p>
+              <p className="truncate text-[10px] text-text-muted">
+                {user.workspace ? `${user.workspace.name} · ` : ''}
+                <span className="capitalize">{user.role}</span>
+              </p>
             </div>
             <ChevronUp className={cn('size-3.5 shrink-0 text-text-muted transition-transform', menuOpen && 'rotate-180')} />
           </button>

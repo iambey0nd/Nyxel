@@ -9,7 +9,48 @@ import { Tabs } from '../components/ui/Tabs'
 import { CodeBlock } from '../components/ui/CodeBlock'
 import { Spinner, EmptyState } from '../components/ui/Misc'
 import { api } from '../lib/api'
-import type { PocEntry } from '../lib/types'
+import type { AiValidation, PocEntry } from '../lib/types'
+
+const AI_VERDICT: Record<string, { label: string; tone: 'success' | 'muted' | 'accent' }> = {
+  CONFIRMED: { label: 'AI: Confirmed', tone: 'success' },
+  FALSE_POSITIVE: { label: 'AI: Ruled out', tone: 'muted' },
+  NEEDS_FOLLOW_UP: { label: 'AI: Needs follow-up', tone: 'accent' },
+  UNCERTAIN: { label: 'AI: Needs follow-up', tone: 'accent' },
+  UNVALIDATED: { label: 'AI: Not reviewed', tone: 'muted' },
+}
+
+function AiReview({ ai }: { ai: AiValidation }) {
+  const verdict = AI_VERDICT[ai.verdict] ?? AI_VERDICT.NEEDS_FOLLOW_UP
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-xs text-text-muted">
+        An independent AI review of this finding’s raw evidence. It can confirm a finding, rule it out only by naming
+        the control that protects it, or leave it open for manual follow-up. It never changes the scanner’s results.
+      </p>
+      <Badge tone={verdict.tone}>{verdict.label.replace('AI: ', '')}</Badge>
+      {ai.reasoning && <p className="text-text-secondary">{ai.reasoning}</p>}
+      {ai.blocking_control && (
+        <p className="text-text-secondary">
+          <span className="font-semibold text-text">Protected by: </span>
+          {ai.blocking_control}
+        </p>
+      )}
+      {ai.severity_disputed && ai.suggested_severity && (
+        <p className="text-text-secondary">
+          <span className="font-semibold text-text">Severity: </span>
+          the reviewer would rate this <strong>{ai.suggested_severity}</strong>
+          {ai.severity_rationale ? ` — ${ai.severity_rationale}` : '.'}
+        </p>
+      )}
+      {ai.next_step && (
+        <p className="text-text-secondary">
+          <span className="font-semibold text-text">Next step: </span>
+          {ai.next_step}
+        </p>
+      )}
+    </div>
+  )
+}
 
 function requestAsCurl(evidence: PocEntry['request_data']): string {
   if (!evidence?.url) return ''
@@ -155,6 +196,9 @@ export function FindingDetailPage() {
           },
         ]
       : []),
+    ...(finding.ai_validation
+      ? [{ key: 'ai', label: 'AI Review', content: <AiReview ai={finding.ai_validation} /> }]
+      : []),
     {
       key: 'remediation',
       label: 'Remediation',
@@ -230,6 +274,11 @@ export function FindingDetailPage() {
               {typeof finding.confidence === 'number' && (
                 <Badge tone={finding.confidence >= 90 ? 'success' : 'muted'}>
                   {finding.confidence}% confidence
+                </Badge>
+              )}
+              {finding.ai_validation && (
+                <Badge tone={(AI_VERDICT[finding.ai_validation.verdict] ?? AI_VERDICT.NEEDS_FOLLOW_UP).tone}>
+                  {(AI_VERDICT[finding.ai_validation.verdict] ?? AI_VERDICT.NEEDS_FOLLOW_UP).label}
                 </Badge>
               )}
               {currentSuppression && (
