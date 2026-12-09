@@ -29,6 +29,7 @@ import { LoginPage } from './pages/LoginPage'
 import { AcceptInvitePage } from './pages/AcceptInvitePage'
 import { TeamPage } from './pages/TeamPage'
 import { ResetPasswordPage, VerifyEmailPage } from './pages/EmailLinkPages'
+import { BillingPage } from './pages/BillingPage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -75,6 +76,7 @@ export default function App() {
             <Route path="/scan/:scanId" element={<ProtectedRoute><LiveScanPage /></ProtectedRoute>} />
             <Route path="/scan/:scanId/report" element={<ProtectedRoute><ReportPage /></ProtectedRoute>} />
             <Route path="/scan/:scanId/finding/:findingIndex" element={<ProtectedRoute><FindingDetailPage /></ProtectedRoute>} />
+            <Route path="/billing" element={<ProtectedRoute><BillingPage /></ProtectedRoute>} />
             <Route path="/team" element={<ProtectedRoute requireRole={['admin']}><TeamPage /></ProtectedRoute>} />
 
             <Route path="*" element={<Navigate to="/" replace />} />

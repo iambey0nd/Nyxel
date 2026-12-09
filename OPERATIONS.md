@@ -173,6 +173,12 @@ action needed on the scanning side.
 | `NYXEL_DEFAULT_WORKSPACE_NAME` | Name of the workspace created for the first admin (and for accounts that existed before workspaces). | `Default workspace` |
 | `NYXEL_SMTP_HOST`, `NYXEL_SMTP_PORT`, `NYXEL_SMTP_USER`, `NYXEL_SMTP_PASSWORD`, `NYXEL_EMAIL_FROM` | Outgoing email for verification links, password resets and invites. Any SMTP provider works (Resend, Postmark, SES, Brevo). Without `NYXEL_SMTP_HOST` emails are printed to the server console — fine locally, required in SaaS mode. | unset (console) |
 | `DBAS_FRONTEND_URL` | Public dashboard URL, used to build links in emails and notifications. | `http://localhost:8443` |
+| `NYXEL_CREDIT_COST_DAST`, `_NETWORK`, `_SAST` | Credits each scan type costs (SaaS mode). | `2`, `1`, `1` |
+| `NYXEL_TRIAL_CREDITS` | Credits a workspace gets once its owner verifies their email. | `2` (one web pentest) |
+| `NYXEL_BILLING_CURRENCY` | Currency of the credit packs. Non-INR needs International Payments enabled in Razorpay. | `USD` |
+| `NYXEL_CREDIT_PACKS` | JSON list of packs: `[{"id","name","credits","amount"}]`, amount in the smallest unit (`5900` = 59.00). | Starter 10 / $59, Growth 25 / $129, Team 60 / $279 |
+| `NYXEL_RAZORPAY_KEY_ID`, `NYXEL_RAZORPAY_KEY_SECRET` | Razorpay API keys (test keys while testing). Without them the Buy buttons are disabled. | unset |
+| `NYXEL_RAZORPAY_WEBHOOK_SECRET` | Secret of the Razorpay webhook pointed at `https://<your-domain>/api/billing/razorpay-webhook`, subscribed to `payment.captured` and `order.paid`. | unset |
 
 ## Workspaces (multi-tenancy)
 
@@ -192,6 +198,25 @@ viewer) apply within the workspace.
 - The `X-API-Key` acts in the default (oldest) workspace.
 - A forgotten password can be reset from the sign-in page; without SMTP
   the reset link is printed in the server console.
+
+## Credits and payments (SaaS mode)
+
+- Each scan is charged when it starts (a scan refused by any check costs
+  nothing). A scan that fails on Nyxel's side is refunded automatically;
+  a scan the customer stops is not. PR-review scans cost a Code Review.
+- The free trial is granted when a workspace owner verifies their email,
+  once per workspace. The operator's own (default) workspace is never
+  charged.
+- Purchases: the browser opens Razorpay Checkout; credits are granted
+  once the payment's signature is verified, by the browser's confirmation
+  or by the webhook, whichever arrives first (never twice). Set up the
+  webhook so a customer who closes the tab mid-payment still gets credits.
+- Every change is a ledger row (`credit_entries`), shown on the Billing
+  page. To adjust a balance by hand (goodwill, an invoice, a mistake):
+
+  ```bash
+  .venv/bin/python scripts/grant_credits.py customer@example.com 10 --note "Invoice #123"
+  ```
 
 ## Security posture notes (read before exposing this past localhost)
 

@@ -1,6 +1,8 @@
 import type {
   AuthUser,
   SetupStatus,
+  BillingOverview,
+  CheckoutOrder,
   DiscoveredAsset,
   DomainEntry,
   DomainVerificationMethod,
@@ -156,6 +158,18 @@ export const api = {
   pocPdfUrl: (file?: string) => `/api/scan/report/poc/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
   remediationPdfUrl: (file?: string) =>
     `/api/scan/report/remediation/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
+
+  // ── Billing (hosted mode) ───────────────────────────────────────────────
+  getBilling: () => apiFetch<BillingOverview>('/api/billing'),
+
+  createOrder: (packId: string) =>
+    apiFetch<CheckoutOrder>('/api/billing/orders', { method: 'POST', body: JSON.stringify({ pack_id: packId }) }),
+
+  verifyPayment: (payment: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) =>
+    apiFetch<{ status: string; balance: number }>('/api/billing/verify', {
+      method: 'POST',
+      body: JSON.stringify(payment),
+    }),
 
   // ── Auth ──────────────────────────────────────────────────────────────
   setupRequired: () => apiFetch<SetupStatus>('/api/auth/setup-required'),

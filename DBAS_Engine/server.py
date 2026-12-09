@@ -37,6 +37,7 @@ from core.auth import router as auth_router
 from core.auth import domains_router
 from core.auth import github_router
 from core.auth import integrations_router
+from core.auth import billing_router
 app = FastAPI(title="Nyxel Scan Backend")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -67,6 +68,7 @@ app.include_router(auth_router.router)
 app.include_router(domains_router.router)
 app.include_router(github_router.router)
 app.include_router(integrations_router.router)
+app.include_router(billing_router.router)
 
 
 @app.get("/api/health")
@@ -609,7 +611,21 @@ async def _run_pr_review(payload: dict) -> None:
         return
 
     scan_id = str(uuid.uuid4())
+    from core import billing
+    db = SessionLocal()
+    try:
+        pr_credits = billing.charge_scan(db, workspace_id, scan_id, "SAST", owner_id)
+    except billing.InsufficientCredits as e:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        try:
+            gh.post_pr_comment(installation_token, full_name, pr_number, _format_pr_comment([], scan_failed_reason=str(e)))
+        except gh.GithubIntegrationError:
+            pass
+        return
+    finally:
+        db.close()
     scans[scan_id] = ScanState(scan_id=scan_id)
+    scans[scan_id].credits_charged = pr_credits
     scans[scan_id].target = extract_dir
     scans[scan_id].operator = f"GitHub PR #{pr_number}"
     scans[scan_id].scope = f"{full_name}@{head_ref}"
@@ -683,6 +699,7 @@ class ScanState:
         self.workspace_id = None
         self.created_by_id = None
         self.scan_type = None
+        self.credits_charged = 0  # refunded if the scan fails on our side
 
         # Dynamic stats
         self.requests_count = 0
@@ -1157,6 +1174,25 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         target_state.status = "failed"
         target_state.error = str(e)
         target_state.logs.append(f"[!] Error: {str(e)}")
+        await asyncio.to_thread(_refund_failed_scan, target_state)
+
+
+def _refund_failed_scan(state: "ScanState") -> None:
+    """A scan that errors out on Nyxel's side gives its credits back. (A
+    scan the customer stops keeps its charge.)"""
+    if not state.credits_charged or not state.workspace_id:
+        return
+    from core.auth.db import SessionLocal
+    from core import billing
+    db = SessionLocal()
+    try:
+        billing.refund_scan(db, state.workspace_id, state.scan_id, state.credits_charged,
+                            f"Scan failed: {state.error or 'unknown error'}")
+        state.logs.append(f"[*] {state.credits_charged} credit(s) refunded.")
+    except Exception as e:
+        print(f"[!] Refund for scan {state.scan_id} failed: {e}")
+    finally:
+        db.close()
 
 
 async def _notify_scan_completed(target: str, scan_id: str) -> None:
@@ -1353,13 +1389,27 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
         del scans[sid]
 
     scan_id = str(uuid.uuid4())
+    scan_type = "SAST" if is_codebase_target else req.scan_mode
+    # Charged last, after every check above, so a refused scan costs nothing.
+    credits_charged = 0
+    if principal.user is not None:
+        from core import billing
+        from core.auth.db import SessionLocal
+        db = SessionLocal()
+        try:
+            credits_charged = billing.charge_scan(db, principal.workspace_id, scan_id, scan_type, principal.user_id)
+        except billing.InsufficientCredits as e:
+            raise HTTPException(status_code=402, detail=str(e))
+        finally:
+            db.close()
     scans[scan_id] = ScanState(scan_id=scan_id)
+    scans[scan_id].credits_charged = credits_charged
     scans[scan_id].target = req.target
     scans[scan_id].intelligent_mode = req.intelligent_mode
     scans[scan_id].authorization = authorization
     scans[scan_id].workspace_id = principal.workspace_id
     scans[scan_id].created_by_id = principal.user_id
-    scans[scan_id].scan_type = "SAST" if is_codebase_target else req.scan_mode
+    scans[scan_id].scan_type = scan_type
     if principal.user is not None:
         scans[scan_id].operator = principal.user.name
     task = asyncio.create_task(run_scan_task(req, scan_id))

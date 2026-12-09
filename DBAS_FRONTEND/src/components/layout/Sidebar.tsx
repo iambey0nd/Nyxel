@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   LayoutDashboard,
   ScanSearch,
@@ -21,6 +21,7 @@ import {
   LogOut,
   ShieldCheck,
   ChevronUp,
+  CreditCard,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { api } from '../../lib/api'
@@ -33,6 +34,8 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>
   roles?: Role[]
   locked?: boolean
+  /** Shown only in hosted (SaaS) mode. */
+  saasOnly?: boolean
 }
 
 const GROUPS: NavItem[][] = [
@@ -59,6 +62,7 @@ const GROUPS: NavItem[][] = [
   ],
   [
     { to: '/team', label: 'Team', icon: Users, roles: ['admin'] },
+    { to: '/billing', label: 'Billing', icon: CreditCard, saasOnly: true },
     { to: '/settings', label: 'Settings', icon: Settings },
   ],
 ]
@@ -68,6 +72,8 @@ export function Sidebar() {
   const navigate = useNavigate()
   const invalidateAuth = useInvalidateAuth()
   const [menuOpen, setMenuOpen] = useState(false)
+  const { data: setupStatus } = useQuery({ queryKey: ['setup-required'], queryFn: api.setupRequired, staleTime: 60_000 })
+  const isSaas = setupStatus?.mode === 'saas'
 
   const logout = useMutation({
     mutationFn: api.logout,
@@ -88,7 +94,9 @@ export function Sidebar() {
 
       <nav className="flex-1 space-y-3 overflow-y-auto px-2 pt-2 pb-3">
         {GROUPS.map((group, gi) => {
-          const visible = group.filter((item) => !item.roles || (user && item.roles.includes(user.role)))
+          const visible = group.filter(
+            (item) => (!item.roles || (user && item.roles.includes(user.role))) && (!item.saasOnly || isSaas),
+          )
           if (visible.length === 0) return null
           return (
             <div key={gi} className={cn('space-y-0.5', gi > 0 && 'border-t border-border pt-3')}>

@@ -94,6 +94,13 @@ def _default_workspace_id() -> str:
         db.close()
 
 
+def _reset_rate_limits():
+    """Every TestClient request comes from the same address, so per-minute
+    limits (scan start: 10/min) would otherwise leak between test classes."""
+    from core.rate_limit import limiter
+    limiter.reset()
+
+
 class VulnAppTestCase(unittest.TestCase):
     """Base class: spins up one shared vuln app instance for all tests."""
 
@@ -1412,6 +1419,9 @@ class TestWorkspaceIsolation(unittest.TestCase):
         import server as server_module
         cls.server = server_module
 
+    def setUp(self):
+        _reset_rate_limits()
+
     def tearDown(self):
         self.db.commit()
 
@@ -1419,8 +1429,9 @@ class TestWorkspaceIsolation(unittest.TestCase):
     def tearDownClass(cls):
         if not hasattr(cls, "db"):
             return
-        from core.auth.models import User, Workspace, ScanRecord, Domain, Invite, EmailToken
+        from core.auth.models import User, Workspace, ScanRecord, Domain, Invite, EmailToken, CreditEntry
         ws_ids = [cls.ws_a.id, cls.ws_b.id] + list(getattr(cls, "extra_ws", []))
+        cls.db.query(CreditEntry).filter(CreditEntry.workspace_id.in_(ws_ids)).delete(synchronize_session=False)
         users = cls.db.query(User).filter(User.workspace_id.in_(ws_ids)).all()
         user_ids = [u.id for u in users]
         cls.db.query(EmailToken).filter(EmailToken.user_id.in_(user_ids)).delete(synchronize_session=False)
@@ -1656,6 +1667,212 @@ class TestAIReviewVerdicts(unittest.TestCase):
         self.assertIn("need manual follow-up", summary["summary_text"])
 
 
+class TestBilling(unittest.TestCase):
+    """SaaS credits: trial on verification (once), per-scan charges with
+    402 when short, refunds for failed scans, and Razorpay purchases that
+    grant credits exactly once whether the browser or the webhook confirms
+    first. Needs the dev Postgres instance; skips if it isn't reachable."""
+
+    KEY_SECRET = "rzp_test_secret_for_regression"
+    WEBHOOK_SECRET = "rzp_webhook_secret_for_regression"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.default_ws = _default_workspace_id()
+        from core.auth.db import SessionLocal
+        from core.auth.models import User
+        from core.auth.security import hash_password
+        from core.auth.workspaces import create_workspace
+        import uuid
+        cls.db = SessionLocal()
+        cls.tag = uuid.uuid4().hex[:8]
+        cls.ws = create_workspace(cls.db, f"Billing {cls.tag}")
+        cls.user = User(email=f"billing-{cls.tag}@example.com", name="Billing", role="admin",
+                        hashed_password=hash_password("BillingTest123!"), workspace_id=cls.ws.id,
+                        email_verified_at=datetime.now().astimezone())
+        cls.db.add(cls.user)
+        cls.db.commit()
+        cls.db.refresh(cls.ws)
+        cls.db.refresh(cls.user)
+        cls.db.commit()
+        import server as server_module
+        cls.server = server_module
+
+    @classmethod
+    def tearDownClass(cls):
+        if not hasattr(cls, "db"):
+            return
+        from core.auth.models import User, Workspace, CreditEntry, PaymentOrder
+        cls.db.query(CreditEntry).filter(CreditEntry.workspace_id == cls.ws.id).delete(synchronize_session=False)
+        cls.db.query(PaymentOrder).filter(PaymentOrder.workspace_id == cls.ws.id).delete(synchronize_session=False)
+        cls.db.query(User).filter(User.workspace_id == cls.ws.id).delete(synchronize_session=False)
+        cls.db.query(Workspace).filter(Workspace.id == cls.ws.id).delete(synchronize_session=False)
+        cls.db.commit()
+        cls.db.close()
+
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {
+            "NYXEL_MODE": "saas",
+            "NYXEL_RAZORPAY_KEY_ID": "rzp_test_key",
+            "NYXEL_RAZORPAY_KEY_SECRET": self.KEY_SECRET,
+            "NYXEL_RAZORPAY_WEBHOOK_SECRET": self.WEBHOOK_SECRET,
+            "NYXEL_MAX_SCANS_PER_WORKSPACE": "0",
+        })
+        self._env.start()
+        _reset_rate_limits()
+        from core.auth.models import CreditEntry
+        self.db.query(CreditEntry).filter(CreditEntry.workspace_id == self.ws.id).delete(synchronize_session=False)
+        self.db.commit()
+
+    def tearDown(self):
+        self._env.stop()
+        self.db.commit()
+
+    def _client(self):
+        from fastapi.testclient import TestClient
+        from core.auth.security import create_access_token
+        client = TestClient(self.server.app)
+        client.cookies.set("dbas_session", create_access_token(self.user.id, self.user.role, self.user.sessions_valid_after))
+        return client
+
+    def _balance(self):
+        from core import billing
+        self.db.commit()
+        return billing.balance(self.db, self.ws.id)
+
+    def _upload(self, client):
+        import io, zipfile as zf
+        buf = io.BytesIO()
+        with zf.ZipFile(buf, "w") as z:
+            z.writestr("app.py", "x = 1\n")
+        r = client.post("/api/scan/upload-codebase", files={"file": ("a.zip", buf.getvalue(), "application/zip")})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["path"]
+
+    def test_trial_is_granted_once(self):
+        from core import billing
+        self.assertTrue(billing.grant_trial_once(self.db, self.ws.id)); self.db.commit()
+        self.assertFalse(billing.grant_trial_once(self.db, self.ws.id)); self.db.commit()
+        self.assertEqual(self._balance(), billing.trial_credits())
+
+    def test_scans_are_charged_and_refused_when_short(self):
+        from core import billing
+        client = self._client()
+        path = self._upload(client)
+
+        async def no_op(req, scan_id):
+            return None
+        try:
+            with mock.patch.object(self.server, "run_scan_task", no_op):
+                body = {"target": path, "scan_mode": "SAST", "modules": ["Codebase Scanner"]}
+                r = client.post("/api/scan/start", json=body)
+                self.assertEqual(r.status_code, 402, r.text)
+                self.assertIn("Not enough credits", r.json()["detail"])
+
+                billing.add_credits(self.db, self.ws.id, 1, "manual"); self.db.commit()
+                r = client.post("/api/scan/start", json=body)
+                self.assertEqual(r.status_code, 200, r.text)
+                scan_id = r.json()["scan_id"]
+                self.assertEqual(self._balance(), 0)
+
+                # A scan that fails on our side gives the credit back, once.
+                state = self.server.scans[scan_id]
+                state.error = "engine crashed"
+                self.server._refund_failed_scan(state)
+                self.server._refund_failed_scan(state)
+                self.assertEqual(self._balance(), 1)
+        finally:
+            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+    def test_operator_workspace_is_not_metered(self):
+        from core import billing
+        self.assertFalse(billing.is_metered(self.db, self.default_ws))
+        self.assertTrue(billing.is_metered(self.db, self.ws.id))
+        with mock.patch.dict(os.environ, {"NYXEL_MODE": ""}):
+            self.assertFalse(billing.is_metered(self.db, self.ws.id))
+
+    def _create_order(self, client, order_id):
+        fake = mock.Mock(status_code=200)
+        fake.json.return_value = {"id": order_id, "status": "created"}
+        with mock.patch("core.billing.requests.post", return_value=fake) as post:
+            r = client.post("/api/billing/orders", json={"pack_id": "starter"})
+        self.assertEqual(r.status_code, 200, r.text)
+        sent = post.call_args.kwargs["json"]
+        self.assertEqual(sent["amount"], 5900)
+        return r.json()
+
+    def test_checkout_payment_grants_credits_once(self):
+        import hashlib, hmac as _hmac
+        client = self._client()
+        order_id = f"order_test_{self.tag}_a"
+        self._create_order(client, order_id)
+        sig = _hmac.new(self.KEY_SECRET.encode(), f"{order_id}|pay_1".encode(), hashlib.sha256).hexdigest()
+
+        bad = client.post("/api/billing/verify", json={
+            "razorpay_order_id": order_id, "razorpay_payment_id": "pay_1", "razorpay_signature": "0" * 64})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self._balance(), 0)
+
+        payment = {"razorpay_order_id": order_id, "razorpay_payment_id": "pay_1", "razorpay_signature": sig}
+        self.assertEqual(client.post("/api/billing/verify", json=payment).status_code, 200)
+        self.assertEqual(client.post("/api/billing/verify", json=payment).status_code, 200)
+        self.assertEqual(self._balance(), 10)
+
+        # The webhook for the same payment arrives later: no second grant.
+        body = json.dumps({"event": "payment.captured", "payload": {"payment": {"entity": {
+            "id": "pay_1", "order_id": order_id, "amount": 5900, "currency": "USD"}}}}).encode()
+        sig_wh = _hmac.new(self.WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
+        r = client.post("/api/billing/razorpay-webhook", content=body, headers={"X-Razorpay-Signature": sig_wh})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self._balance(), 10)
+
+    def test_webhook_grants_credits_and_checks_signature_and_amount(self):
+        import hashlib, hmac as _hmac
+        client = self._client()
+        order_id = f"order_test_{self.tag}_b"
+        self._create_order(client, order_id)
+
+        def send(amount, secret=self.WEBHOOK_SECRET):
+            body = json.dumps({"event": "payment.captured", "payload": {"payment": {"entity": {
+                "id": "pay_2", "order_id": order_id, "amount": amount, "currency": "USD"}}}}).encode()
+            sig = _hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+            return client.post("/api/billing/razorpay-webhook", content=body, headers={"X-Razorpay-Signature": sig})
+
+        self.assertEqual(send(5900, secret="wrong").status_code, 400)
+        self.assertEqual(send(100).status_code, 200)  # underpaid: acknowledged, not granted
+        self.assertEqual(self._balance(), 0)
+        self.assertEqual(send(5900).status_code, 200)
+        self.assertEqual(self._balance(), 10)
+
+    def test_another_workspace_cannot_confirm_your_order(self):
+        import hashlib, hmac as _hmac
+        from fastapi.testclient import TestClient
+        from core.auth.security import create_access_token
+        client = self._client()
+        order_id = f"order_test_{self.tag}_c"
+        self._create_order(client, order_id)
+        sig = _hmac.new(self.KEY_SECRET.encode(), f"{order_id}|pay_3".encode(), hashlib.sha256).hexdigest()
+        from core.auth.models import User, Workspace
+        from core.auth.workspaces import create_workspace
+        other_ws = create_workspace(self.db, f"Billing other {self.tag}")
+        other_user = User(email=f"billing-other-{self.tag}@example.com", name="Other", role="admin",
+                          hashed_password="x", workspace_id=other_ws.id)
+        self.db.add(other_user)
+        self.db.commit()
+        try:
+            other = TestClient(self.server.app)
+            other.cookies.set("dbas_session", create_access_token(other_user.id, other_user.role, None))
+            r = other.post("/api/billing/verify", json={
+                "razorpay_order_id": order_id, "razorpay_payment_id": "pay_3", "razorpay_signature": sig})
+            self.assertEqual(r.status_code, 404)
+            self.assertEqual(self._balance(), 0)
+        finally:
+            self.db.delete(other_user)
+            self.db.flush()
+            self.db.query(Workspace).filter(Workspace.id == other_ws.id).delete(synchronize_session=False)
+            self.db.commit()
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1679,6 +1896,7 @@ class TestDeploymentHardening(unittest.TestCase):
 
     def setUp(self):
         self.ws_id = _default_workspace_id()
+        _reset_rate_limits()
         self._env = mock.patch.dict(os.environ, {"DBAS_API_KEY": self.KEY})
         self._env.start()
         os.environ.pop("DBAS_ALLOW_INTERNAL_TARGETS", None)

@@ -12,7 +12,7 @@ import uuid
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Integer, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.types import TypeDecorator
@@ -346,4 +346,64 @@ class NotificationIntegration(Base):
             # Error text from the HTTP client embeds the full webhook URL,
             # whose path IS the secret for Slack-style webhooks.
             "last_error": self.last_error.replace(self.url, self.masked_url()) if self.last_error and self.url else self.last_error,
+        }
+
+
+class CreditEntry(Base):
+    """One line of a workspace's credit ledger. The balance is the sum of
+    delta; nothing is ever updated or deleted, so every grant, purchase,
+    scan charge and refund stays traceable."""
+    __tablename__ = "credit_entries"
+
+    id = Column(String, primary_key=True, default=_uuid)
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    delta = Column(Integer, nullable=False)  # + grant/purchase/refund, - scan
+    kind = Column(String, nullable=False)  # trial | purchase | scan | refund | manual
+    scan_id = Column(String, nullable=True, index=True)
+    payment_order_id = Column(String, nullable=True)
+    note = Column(String, nullable=True)
+    created_by_id = Column(String, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+
+    def to_public_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "delta": self.delta,
+            "kind": self.kind,
+            "scan_id": self.scan_id,
+            "note": self.note,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class PaymentOrder(Base):
+    """A credit-pack purchase, keyed by the payment provider's order id.
+    Credits are granted exactly once, when status moves to "paid" -- from
+    whichever arrives first, the browser's signed confirmation or the
+    provider's webhook."""
+    __tablename__ = "payment_orders"
+
+    id = Column(String, primary_key=True)  # provider order id, e.g. order_XXXX
+    provider = Column(String, nullable=False, default="razorpay")
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    created_by_id = Column(String, ForeignKey("users.id"), nullable=True)
+    pack_id = Column(String, nullable=False)
+    credits = Column(Integer, nullable=False)
+    amount = Column(Integer, nullable=False)  # smallest currency unit (cents/paise)
+    currency = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="created")  # created | paid
+    payment_id = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+
+    def to_public_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "pack_id": self.pack_id,
+            "credits": self.credits,
+            "amount": self.amount,
+            "currency": self.currency,
+            "status": self.status,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "paid_at": self.paid_at.isoformat() if self.paid_at else None,
         }

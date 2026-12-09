@@ -297,6 +297,11 @@ def verify_email(request: Request, req: TokenRequest, db: Session = Depends(get_
         raise HTTPException(status_code=400, detail="This verification link is invalid or has expired.")
     if user.email_verified_at is None:
         user.email_verified_at = datetime.now(timezone.utc)
+    # The free trial starts once a real inbox is proven, so throwaway
+    # sign-ups can't farm credits.
+    from .. import billing
+    if billing.is_metered(db, user.workspace_id):
+        billing.grant_trial_once(db, user.workspace_id)
     db.commit()
     return {"message": "Email verified."}
 

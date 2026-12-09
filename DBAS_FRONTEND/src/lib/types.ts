@@ -529,3 +529,42 @@ export interface GithubRepo {
   updated_at: string | null
   description: string
 }
+
+export interface CreditPack {
+  id: string
+  name: string
+  credits: number
+  /** Smallest currency unit (cents / paise). */
+  amount: number
+  currency: string
+}
+
+export interface CreditLedgerEntry {
+  id: string
+  delta: number
+  kind: 'trial' | 'purchase' | 'scan' | 'refund' | 'manual' | string
+  scan_id: string | null
+  note: string | null
+  created_at: string | null
+}
+
+export interface BillingOverview {
+  /** Billing exists only in hosted (SaaS) mode. */
+  enabled: boolean
+  /** False for the operator's own workspace: its scans are free. */
+  metered: boolean
+  balance: number
+  costs: Record<'DAST' | 'NETWORK' | 'SAST', number>
+  packs: CreditPack[]
+  payments_configured: boolean
+  ledger: CreditLedgerEntry[]
+}
+
+export interface CheckoutOrder {
+  order_id: string
+  key_id: string
+  amount: number
+  currency: string
+  pack: CreditPack
+  prefill: { name: string; email: string }
+}
