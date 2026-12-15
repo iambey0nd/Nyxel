@@ -32,6 +32,7 @@ export function EmptyState({
 export function StatusDot({ status }: { status: string }) {
   const map: Record<string, string> = {
     running: 'bg-accent animate-pulse-dot',
+    queued: 'bg-medium',
     completed: 'bg-success',
     failed: 'bg-critical',
     stopped: 'bg-text-muted',

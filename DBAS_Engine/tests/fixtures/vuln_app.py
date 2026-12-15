@@ -586,6 +586,10 @@ class VulnHandler(http.server.BaseHTTPRequestHandler):
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # The default listen backlog (5) drops connections when a test fires
+    # 100 concurrent requests (Fairness Tester), which then look like the
+    # target "blocking" attack traffic.
+    request_queue_size = 128
 
 
 def start_vuln_app(port: int = 0):

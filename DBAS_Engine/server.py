@@ -121,6 +121,7 @@ def health_check():
         "status": overall,
         "checks": checks,
         "active_scans": sum(1 for s in scans.values() if s.status == "running"),
+        "queued_scans": sum(1 for s in scans.values() if s.status == "queued"),
         "auth_configured": is_production_mode(),
     }
 
@@ -745,6 +746,9 @@ class ScanState:
         self.scan_type = None
         self.credits_charged = 0  # refunded if the scan fails on our side
         self.openapi_spec_path = None  # validated in start_scan
+        # Queue: a scan waits as "queued" until the dispatcher has a free slot.
+        self.queued_at = 0.0
+        self.pending_req = None
 
         # Dynamic stats
         self.requests_count = 0
@@ -864,6 +868,189 @@ def _record_finished_scan(state: "ScanState") -> None:
         print(f"[!] Could not record scan {state.scan_id} under its workspace: {e}")
     finally:
         db.close()
+
+
+# ── Scan queue ─────────────────────────────────────────────────────────────
+# Scans start as "queued" and the dispatcher launches them when a slot is
+# free: at most DBAS_MAX_SCANS at once, and at most
+# NYXEL_MAX_SCANS_PER_WORKSPACE per workspace (1 by default in SaaS mode),
+# oldest first. Each scan also has an overall time limit. Every state change
+# is mirrored to the scan_jobs table so a restart can resume the queue and
+# refund scans it interrupted.
+
+def _utcnow():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)
+
+
+def _max_scans() -> int:
+    return int(os.getenv("DBAS_MAX_SCANS", "3"))
+
+
+def _per_workspace_limit() -> int:
+    from core.mode import is_saas
+    return int(os.getenv("NYXEL_MAX_SCANS_PER_WORKSPACE", "1" if is_saas() else "0"))
+
+
+def _max_queued_per_workspace() -> int:
+    return int(os.getenv("NYXEL_MAX_QUEUED_PER_WORKSPACE", "5"))
+
+
+def _max_scan_seconds() -> int:
+    return int(os.getenv("NYXEL_MAX_SCAN_MINUTES", "180")) * 60
+
+
+def _job_update(scan_id: str, **fields) -> None:
+    """Mirrors a scan's state to its scan_jobs row. Never raises."""
+    from core.auth.db import SessionLocal
+    from core.auth.models import ScanJob
+    db = SessionLocal()
+    try:
+        job = db.get(ScanJob, scan_id)
+        if job is not None:
+            for key, value in fields.items():
+                setattr(job, key, value)
+            db.commit()
+    except Exception as e:
+        print(f"[!] Could not update scan job {scan_id}: {e}")
+    finally:
+        db.close()
+
+
+def _persist_new_job(state: "ScanState", req: "ScanStartRequest") -> None:
+    import dataclasses
+    from core.auth.db import SessionLocal
+    from core.auth.models import ScanJob
+    db = SessionLocal()
+    try:
+        db.add(ScanJob(
+            id=state.scan_id, workspace_id=state.workspace_id, created_by_id=state.created_by_id,
+            operator=state.operator, scan_type=state.scan_type,
+            target=req.codebase_filename or req.target, status="queued",
+            request=req.model_dump_json(),
+            authorization=json.dumps(dataclasses.asdict(state.authorization)) if state.authorization else None,
+            openapi_spec_path=state.openapi_spec_path, credits_charged=state.credits_charged,
+        ))
+        db.commit()
+    except Exception as e:
+        # The scan still runs; it just can't be resumed after a restart.
+        print(f"[!] Could not record scan job {state.scan_id}: {e}")
+    finally:
+        db.close()
+
+
+def _dispatch() -> None:
+    """Starts queued scans while there's room. Called whenever a scan is
+    queued or finishes, and at startup."""
+    running = [st for st in scans.values() if st.status == "running"]
+    free = _max_scans() - len(running)
+    if free <= 0:
+        return
+    per_ws = _per_workspace_limit()
+    running_by_ws = {}
+    for st in running:
+        running_by_ws[st.workspace_id] = running_by_ws.get(st.workspace_id, 0) + 1
+    queued = sorted((st for st in scans.values() if st.status == "queued" and st.pending_req is not None),
+                    key=lambda st: st.queued_at)
+    for st in queued:
+        if free <= 0:
+            break
+        if per_ws and running_by_ws.get(st.workspace_id, 0) >= per_ws:
+            continue
+        req, st.pending_req = st.pending_req, None
+        st.status = "running"
+        # The runner is bound now, not looked up when the task first runs.
+        st.active_task = asyncio.create_task(_run_job(req, st.scan_id, run_scan_task))
+        running_by_ws[st.workspace_id] = running_by_ws.get(st.workspace_id, 0) + 1
+        free -= 1
+        # Credentials in the stored request aren't needed once it's running.
+        _job_update(st.scan_id, status="running", started_at=_utcnow(), request=None, authorization=None)
+
+
+def _queue_position(state: "ScanState") -> Optional[int]:
+    if state.status != "queued":
+        return None
+    ahead = [st for st in scans.values() if st.status == "queued" and st.queued_at < state.queued_at]
+    return len(ahead) + 1
+
+
+async def _run_job(req: "ScanStartRequest", scan_id: str, runner) -> None:
+    state = scans.get(scan_id)
+    try:
+        await asyncio.wait_for(runner(req, scan_id), timeout=_max_scan_seconds())
+    except asyncio.TimeoutError:
+        if state is not None:
+            minutes = _max_scan_seconds() // 60
+            state.status = "failed"
+            state.error = f"The scan exceeded the {minutes}-minute limit and was stopped."
+            state.logs.append(f"[!] {state.error}")
+            await asyncio.to_thread(_refund_failed_scan, state)
+    except asyncio.CancelledError:
+        pass  # stopped by the user (stop_scan already set the status)
+    finally:
+        if state is not None:
+            final = state.status if state.status in ("completed", "failed", "stopped") else "failed"
+            state.status = final  # never leave a finished scan holding a slot
+            await asyncio.to_thread(_job_update, scan_id, status=final, finished_at=_utcnow(),
+                                    error=(state.error or None) and str(state.error)[:500])
+        _dispatch()
+
+
+@app.on_event("startup")
+async def _recover_scan_jobs():
+    """After a restart: scans that were running are gone (refund them), and
+    queued scans are put back in the queue."""
+    from core.auth.db import SessionLocal
+    from core.auth.models import ScanJob
+    from core.authorization import AuthorizationRecord
+    try:
+        db = SessionLocal()
+    except Exception:
+        return
+    try:
+        interrupted = db.query(ScanJob).filter(ScanJob.status == "running").all()
+        for job in interrupted:
+            job.status = "interrupted"
+            job.finished_at = _utcnow()
+            job.error = "The server restarted while this scan was running."
+            job.request = None
+            job.authorization = None
+        db.commit()
+        for job in interrupted:
+            if job.credits_charged:
+                stub = ScanState(scan_id=job.id)
+                stub.workspace_id, stub.credits_charged = job.workspace_id, job.credits_charged
+                _refund_failed_scan(stub, reason="Interrupted by a server restart")
+        if interrupted:
+            print(f"[*] {len(interrupted)} scan(s) were interrupted by the restart; credits refunded.")
+
+        resumed = 0
+        for job in db.query(ScanJob).filter(ScanJob.status == "queued").order_by(ScanJob.created_at).all():
+            try:
+                req = ScanStartRequest.model_validate_json(job.request or "")
+            except Exception:
+                job.status, job.error = "failed", "Could not restore the queued scan after a restart."
+                continue
+            st = ScanState(scan_id=job.id)
+            st.status, st.pending_req = "queued", req
+            st.queued_at = job.created_at.timestamp() if job.created_at else time.time()
+            st.target, st.intelligent_mode = req.target, req.intelligent_mode
+            st.workspace_id, st.created_by_id = job.workspace_id, job.created_by_id
+            st.scan_type, st.operator = job.scan_type, job.operator or "Nyxel UI"
+            st.credits_charged, st.openapi_spec_path = job.credits_charged, job.openapi_spec_path
+            if job.authorization:
+                st.authorization = AuthorizationRecord(**json.loads(job.authorization))
+            st.logs = ["[*] Queued (restored after a server restart)..."]
+            scans[job.id] = st
+            resumed += 1
+        db.commit()
+        if resumed:
+            print(f"[*] Restored {resumed} queued scan(s).")
+    except Exception as e:
+        print(f"[!] Scan queue recovery failed: {e}")
+    finally:
+        db.close()
+    _dispatch()
 
 
 # Web app pentest depths. Quick covers the highest-yield checks; Standard
@@ -1291,9 +1478,9 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         await asyncio.to_thread(_refund_failed_scan, target_state)
 
 
-def _refund_failed_scan(state: "ScanState") -> None:
+def _refund_failed_scan(state: "ScanState", reason: Optional[str] = None) -> None:
     """A scan that errors out on Nyxel's side gives its credits back. (A
-    scan the customer stops keeps its charge.)"""
+    scan the customer stops while it runs keeps its charge.)"""
     if not state.credits_charged or not state.workspace_id:
         return
     from core.auth.db import SessionLocal
@@ -1301,7 +1488,7 @@ def _refund_failed_scan(state: "ScanState") -> None:
     db = SessionLocal()
     try:
         billing.refund_scan(db, state.workspace_id, state.scan_id, state.credits_charged,
-                            f"Scan failed: {state.error or 'unknown error'}")
+                            reason or f"Scan failed: {state.error or 'unknown error'}")
         state.logs.append(f"[*] {state.credits_charged} credit(s) refunded.")
     except Exception as e:
         print(f"[!] Refund for scan {state.scan_id} failed: {e}")
@@ -1369,20 +1556,15 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
     if req.scan_mode == "CONTAINER":
         raise HTTPException(status_code=423, detail="Container scanning is temporarily locked pending review.")
 
-    # Enforce capacity limit to prevent server thread exhaustion
-    max_scans = int(os.getenv("DBAS_MAX_SCANS", "3"))
-    active_scans = sum(1 for s in scans.values() if s.status == "running")
-    if active_scans >= max_scans:
-        raise HTTPException(
-            status_code=503, detail="Scanner is at maximum concurrent capacity. Please try again later.")
-    # One workspace mustn't be able to take every scanner slot.
-    per_workspace = int(os.getenv("NYXEL_MAX_SCANS_PER_WORKSPACE", "1" if is_saas() else "0"))
-    if per_workspace > 0 and sum(
-            1 for s in scans.values() if s.status == "running" and s.workspace_id == principal.workspace_id
-    ) >= per_workspace:
+    # Scans beyond the running capacity wait in a queue (see _dispatch);
+    # these limits only bound how much can pile up.
+    queued_here = sum(1 for st in scans.values() if st.status == "queued" and st.workspace_id == principal.workspace_id)
+    if queued_here >= _max_queued_per_workspace():
         raise HTTPException(
             status_code=429,
-            detail=f"Your workspace can run {per_workspace} scan(s) at a time; wait for the current one to finish.")
+            detail=f"Your workspace already has {queued_here} scans waiting; let some finish first.")
+    if sum(1 for st in scans.values() if st.status == "queued") >= int(os.getenv("NYXEL_MAX_QUEUE", "50")):
+        raise HTTPException(status_code=503, detail="The scan queue is full. Please try again later.")
 
     # Engagement authorization — mirrors cli.py's gate exactly. A local
     # codebase scan (SAST) doesn't touch a network target, same exemption
@@ -1498,7 +1680,7 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
     # for the dashboard, but not forever: reports/history_db.json is the
     # durable record, and the frontend already treats a missing live state
     # as "evidence unavailable".
-    finished = [sid for sid, st in scans.items() if st.status not in ("running", "idle")]
+    finished = [sid for sid, st in scans.items() if st.status not in ("running", "idle", "queued")]
     for sid in finished[:max(0, len(finished) - 200)]:
         del scans[sid]
 
@@ -1539,14 +1721,28 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
     scans[scan_id].scan_type = scan_type
     if principal.user is not None:
         scans[scan_id].operator = principal.user.name
-    task = asyncio.create_task(run_scan_task(req, scan_id))
-    scans[scan_id].active_task = task
-    return {"message": "Scan started successfully.", "scan_id": scan_id, "status": "running"}
+    state = scans[scan_id]
+    state.status = "queued"
+    state.queued_at = time.time()
+    state.pending_req = req
+    state.logs = ["[*] Queued: waiting for a free scanner slot..."]
+    await asyncio.to_thread(_persist_new_job, state, req)
+    _dispatch()
+    message = "Scan started successfully." if state.status == "running" else "Scan queued; it starts when a scanner slot frees up."
+    return {"message": message, "scan_id": scan_id, "status": state.status}
 
 
 @app.post("/api/scan/stop")
 def stop_scan(scan_id: Optional[str] = None, principal=Depends(require_scan_write_access)):
     target_state = get_current_scan_state(scan_id, principal)
+    if target_state.status == "queued":
+        # Never started: nothing to cancel, and the credits go back.
+        target_state.status = "stopped"
+        target_state.pending_req = None
+        target_state.logs.append("[-] Removed from the queue by user.")
+        _refund_failed_scan(target_state, reason="Cancelled before it started")
+        _job_update(target_state.scan_id, status="stopped", finished_at=_utcnow(), request=None, authorization=None)
+        return {"message": "Queued scan cancelled."}
     if target_state.status != "running":
         return {"message": "No active scan running."}
 
@@ -1817,6 +2013,7 @@ def get_scan_status(scan_id: Optional[str] = None, principal=Depends(verify_api_
             })
     return {
         "status": target_state.status,
+        "queue_position": _queue_position(target_state),
         "progress": target_state.progress,
         "findings": target_state.findings,
         "modules": target_state.modules,

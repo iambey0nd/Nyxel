@@ -39,19 +39,29 @@ export function LiveScanPage() {
   const { data: status } = useQuery({
     queryKey: ['scan-status', scanId],
     queryFn: () => api.getStatus(scanId),
-    refetchInterval: (query) => (query.state.data?.status === 'running' ? 1500 : 4000),
+    refetchInterval: (query) => {
+      const st = query.state.data?.status
+      return st === 'running' ? 1500 : st === 'queued' ? 3000 : 4000
+    },
   })
 
   const { data: logsData } = useQuery({
     queryKey: ['scan-logs', scanId],
     queryFn: () => api.getLogs(scanId),
-    refetchInterval: status?.status === 'running' ? 1500 : false,
+    refetchInterval: status?.status === 'running' || status?.status === 'queued' ? 1500 : false,
   })
 
   const stopScan = useMutation({ mutationFn: () => api.stopScan(scanId) })
 
+  // The clock starts when the scan does, not while it waits in the queue.
+  const wasQueued = useRef(false)
   useEffect(() => {
+    if (status?.status === 'queued') wasQueued.current = true
     if (status?.status !== 'running') return
+    if (wasQueued.current) {
+      startedAt.current = Date.now()
+      wasQueued.current = false
+    }
     const t = setInterval(() => setElapsed(Math.floor((Date.now() - startedAt.current) / 1000)), 1000)
     return () => clearInterval(t)
   }, [status?.status])
@@ -71,9 +81,9 @@ export function LiveScanPage() {
       title={status?.codebase_filename || status?.target || 'Scan'}
       subtitle={scanId}
       actions={
-        status?.status === 'running' ? (
+        status?.status === 'running' || status?.status === 'queued' ? (
           <Button variant="danger" size="sm" icon={<Square className="size-3.5" />} onClick={() => stopScan.mutate()}>
-            Stop Scan
+            {status.status === 'queued' ? 'Cancel' : 'Stop Scan'}
           </Button>
         ) : isDone ? (
           <Button size="sm" icon={<FileText className="size-4" />} onClick={() => navigate(`/scan/${scanId}/report`)}>
@@ -93,7 +103,11 @@ export function LiveScanPage() {
 
             <div className="flex items-center gap-2">
               <StatusDot status={status?.status ?? 'idle'} />
-              <span className="text-sm font-semibold capitalize text-text">{status?.status ?? 'idle'}</span>
+              <span className="text-sm font-semibold capitalize text-text">
+                {status?.status === 'queued' && status.queue_position
+                  ? `Queued · #${status.queue_position} in line`
+                  : status?.status ?? 'idle'}
+              </span>
             </div>
 
             <Stat label="Elapsed" value={formatDuration(elapsed)} />

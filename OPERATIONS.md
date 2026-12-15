@@ -166,7 +166,10 @@ action needed on the scanning side.
 | `GITHUB_ALLOWED_ACCOUNTS` | Comma-separated GitHub accounts/orgs whose App installations may be connected. | unset (any) |
 | `DBAS_UPLOAD_RETENTION_DAYS` | Days uploaded codebases are kept for re-scans (0 = forever). | `30` |
 | `DBAS_MAX_EXTRACTED_MB` | Max size an uploaded/imported archive may expand to. | `1024` |
-| `DBAS_MAX_SCANS` | Concurrent scan cap (also applies to PR-review webhooks). | `3` |
+| `DBAS_MAX_SCANS` | Scans running at once (also applies to PR-review webhooks). Scans beyond it wait in the queue. | `3` |
+| `NYXEL_MAX_QUEUED_PER_WORKSPACE` | Scans one workspace may have waiting in the queue. | `5` |
+| `NYXEL_MAX_QUEUE` | Total queued scans before new ones are refused. | `50` |
+| `NYXEL_MAX_SCAN_MINUTES` | Hard time limit per scan; a scan that hits it fails and is refunded. | `180` |
 | `FORWARDED_ALLOW_IPS` | uvicorn: proxies trusted for `X-Forwarded-For`/`-Proto`. Correct client IPs matter for login rate limiting and the Secure cookie flag. | `127.0.0.1` (a proxy on the same host) |
 | `NYXEL_MODE` | `saas` turns on public sign-up (each sign-up gets its own workspace), requires a verified email before scanning, and refuses every non-public or unverified target (`DBAS_ALLOW_INTERNAL_TARGETS` is ignored). Unset = self-hosted: one team, invite-only. | unset (self-hosted) |
 | `NYXEL_MAX_SCANS_PER_WORKSPACE` | Concurrent scans one workspace may run (0 = no per-workspace limit). | `1` in SaaS mode, `0` otherwise |
@@ -179,6 +182,20 @@ action needed on the scanning side.
 | `NYXEL_CREDIT_PACKS` | JSON list of packs: `[{"id","name","credits","amount"}]`, amount in the smallest unit (`5900` = 59.00). | Starter 10 / $59, Growth 25 / $129, Team 60 / $279 |
 | `NYXEL_RAZORPAY_KEY_ID`, `NYXEL_RAZORPAY_KEY_SECRET` | Razorpay API keys (test keys while testing). Without them the Buy buttons are disabled. | unset |
 | `NYXEL_RAZORPAY_WEBHOOK_SECRET` | Secret of the Razorpay webhook pointed at `https://<your-domain>/api/billing/razorpay-webhook`, subscribed to `payment.captured` and `order.paid`. | unset |
+
+## Scan queue
+
+Scans beyond `DBAS_MAX_SCANS` (or a workspace's
+`NYXEL_MAX_SCANS_PER_WORKSPACE`) wait as "Queued" and start oldest first
+as slots free up; the live scan page shows their position and lets the
+user cancel (credits are refunded for a scan that never started). The
+queue is stored in the `scan_jobs` table: after a restart, queued scans
+are restored and scans that were running are marked interrupted and
+refunded.
+
+Scans still run inside the API server process. One server handles
+`DBAS_MAX_SCANS` at a time; to scale beyond one machine, the next step is
+moving the runner into separate worker processes fed by this table.
 
 ## Optional scanner tools
 

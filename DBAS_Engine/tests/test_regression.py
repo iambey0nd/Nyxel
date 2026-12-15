@@ -1491,8 +1491,9 @@ class TestWorkspaceIsolation(unittest.TestCase):
     def tearDownClass(cls):
         if not hasattr(cls, "db"):
             return
-        from core.auth.models import User, Workspace, ScanRecord, Domain, Invite, EmailToken, CreditEntry
+        from core.auth.models import User, Workspace, ScanRecord, Domain, Invite, EmailToken, CreditEntry, ScanJob
         ws_ids = [cls.ws_a.id, cls.ws_b.id] + list(getattr(cls, "extra_ws", []))
+        cls.db.query(ScanJob).filter(ScanJob.workspace_id.in_(ws_ids)).delete(synchronize_session=False)
         cls.db.query(CreditEntry).filter(CreditEntry.workspace_id.in_(ws_ids)).delete(synchronize_session=False)
         users = cls.db.query(User).filter(User.workspace_id.in_(ws_ids)).all()
         user_ids = [u.id for u in users]
@@ -1872,7 +1873,8 @@ class TestBilling(unittest.TestCase):
     def tearDownClass(cls):
         if not hasattr(cls, "db"):
             return
-        from core.auth.models import User, Workspace, CreditEntry, PaymentOrder
+        from core.auth.models import User, Workspace, CreditEntry, PaymentOrder, ScanJob
+        cls.db.query(ScanJob).filter(ScanJob.workspace_id == cls.ws.id).delete(synchronize_session=False)
         cls.db.query(CreditEntry).filter(CreditEntry.workspace_id == cls.ws.id).delete(synchronize_session=False)
         cls.db.query(PaymentOrder).filter(PaymentOrder.workspace_id == cls.ws.id).delete(synchronize_session=False)
         cls.db.query(User).filter(User.workspace_id == cls.ws.id).delete(synchronize_session=False)
@@ -1953,6 +1955,94 @@ class TestBilling(unittest.TestCase):
                 self.assertEqual(self._balance(), 1)
         finally:
             shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+    def test_scans_queue_when_busy_and_a_cancelled_queued_scan_is_refunded(self):
+        import asyncio as _asyncio
+        from core import billing
+        from core.auth.models import ScanJob
+        client = self._client()
+        path = self._upload(client)
+        billing.add_credits(self.db, self.ws.id, 2, "manual"); self.db.commit()
+        # Other tests' finished scans must not hold slots.
+        for st in self.server.scans.values():
+            if st.status == "running":
+                st.status = "stopped"
+
+        async def slow(req, scan_id):
+            await _asyncio.sleep(5)
+        body = {"target": path, "scan_mode": "SAST", "modules": ["Codebase Scanner"]}
+        from fastapi.testclient import TestClient
+        from core.auth.security import create_access_token
+        try:
+            # A context-managed client keeps one event loop across requests,
+            # like the real server; otherwise the first scan's task is
+            # cancelled when its request ends.
+            with mock.patch.dict(os.environ, {"DBAS_MAX_SCANS": "1"}), \
+                    mock.patch.object(self.server, "run_scan_task", slow), \
+                    TestClient(self.server.app) as client:
+                client.cookies.set("dbas_session", create_access_token(
+                    self.user.id, self.user.role, self.user.sessions_valid_after))
+                a = client.post("/api/scan/start", json=body).json()
+                b = client.post("/api/scan/start", json=body).json()
+                self.assertEqual((a["status"], b["status"]), ("running", "queued"))
+                st = client.get(f"/api/scan/status?scan_id={b['scan_id']}").json()
+                self.assertEqual((st["status"], st["queue_position"]), ("queued", 1))
+                self.assertEqual(self._balance(), 0)
+
+                self.assertEqual(client.post(f"/api/scan/stop?scan_id={b['scan_id']}").status_code, 200)
+                self.assertEqual(self._balance(), 1)
+                self.db.expire_all()
+                self.assertEqual(self.db.get(ScanJob, b["scan_id"]).status, "stopped")
+                client.post(f"/api/scan/stop?scan_id={a['scan_id']}")
+        finally:
+            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+    def test_restart_refunds_interrupted_scans_and_restores_the_queue(self):
+        import asyncio as _asyncio
+        from core.auth.models import ScanJob
+        from core import billing
+        billing.add_credits(self.db, self.ws.id, -2, "scan"); self.db.commit()
+        running_id, queued_id = f"rec-run-{self.tag}", f"rec-q-{self.tag}"
+        req = self.server.ScanStartRequest(target="http://example.com", scan_mode="DAST")
+        self.db.add_all([
+            ScanJob(id=running_id, workspace_id=self.ws.id, status="running", credits_charged=2),
+            ScanJob(id=queued_id, workspace_id=self.ws.id, status="queued", credits_charged=0,
+                    request=req.model_dump_json(), target="http://example.com"),
+        ])
+        self.db.commit()
+        try:
+            with mock.patch.dict(os.environ, {"DBAS_MAX_SCANS": "0"}):
+                _asyncio.run(self.server._recover_scan_jobs())
+            self.db.expire_all()
+            self.assertEqual(self.db.get(ScanJob, running_id).status, "interrupted")
+            self.assertEqual(self._balance(), 0)  # -2 charge, +2 refund
+            restored = self.server.scans[queued_id]
+            self.assertEqual((restored.status, restored.pending_req.target), ("queued", "http://example.com"))
+        finally:
+            self.server.scans.pop(queued_id, None)
+            self.db.query(ScanJob).filter(ScanJob.id.in_([running_id, queued_id])).delete(synchronize_session=False)
+            self.db.commit()
+
+    def test_scan_time_limit_fails_and_refunds(self):
+        import asyncio as _asyncio
+        from core import billing
+        billing.add_credits(self.db, self.ws.id, 1, "manual")
+        billing.add_credits(self.db, self.ws.id, -1, "scan"); self.db.commit()
+        scan_id = f"limit-{self.tag}"
+        st = self.server.ScanState(scan_id)
+        st.status, st.workspace_id, st.credits_charged = "running", self.ws.id, 1
+        self.server.scans[scan_id] = st
+
+        async def hang(req, sid):
+            await _asyncio.sleep(10)
+        try:
+            with mock.patch.object(self.server, "_max_scan_seconds", return_value=0.2):
+                _asyncio.run(self.server._run_job(None, scan_id, hang))
+            self.assertEqual(st.status, "failed")
+            self.assertIn("limit", st.error)
+            self.assertEqual(self._balance(), 1)
+        finally:
+            self.server.scans.pop(scan_id, None)
 
     def test_operator_workspace_is_not_metered(self):
         from core import billing
@@ -2098,6 +2188,10 @@ class TestDeploymentHardening(unittest.TestCase):
             self.assertEqual(self._start(**body, scan_depth="extreme").status_code, 400)
             r = self._start(**body, scan_depth="quick")
             self.assertEqual(r.status_code, 200, r.text)
+            for _ in range(40):  # the scan task runs on the app's event loop
+                if "req" in captured:
+                    break
+                time.sleep(0.05)
         self.assertEqual(captured["req"].modules, self.server.SCAN_DEPTHS["quick"]["modules"])
         self.assertNotIn("Dictionary Attack", self.server.SCAN_DEPTHS["standard"]["modules"])
         self.assertIn("Dictionary Attack", self.server.SCAN_DEPTHS["deep"]["modules"])

@@ -407,3 +407,32 @@ class PaymentOrder(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "paid_at": self.paid_at.isoformat() if self.paid_at else None,
         }
+
+
+class ScanJob(Base):
+    """A scan's place in the queue and its lifecycle, kept in the database so
+    a server restart neither loses queued scans nor silently swallows the
+    credits of scans it interrupted. The live view (logs, module progress)
+    stays in server memory; this is the durable record.
+
+    request holds the scan request, which can include test credentials and
+    session cookies, so it's encrypted at rest and cleared once the scan
+    has started."""
+    __tablename__ = "scan_jobs"
+
+    id = Column(String, primary_key=True)  # the scan_id
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    created_by_id = Column(String, ForeignKey("users.id"), nullable=True)
+    operator = Column(String, nullable=True)
+    scan_type = Column(String, nullable=True)
+    target = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="queued", index=True)
+    # queued | running | completed | failed | stopped | interrupted
+    request = Column(EncryptedString, nullable=True)
+    authorization = Column(EncryptedString, nullable=True)
+    openapi_spec_path = Column(String, nullable=True)
+    credits_charged = Column(Integer, nullable=False, default=0)
+    error = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)

@@ -2,7 +2,7 @@
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Info'
 
-export type ScanStatus = 'idle' | 'running' | 'completed' | 'failed' | 'stopped'
+export type ScanStatus = 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'stopped'
 
 export interface ModuleStatus {
   name: string
@@ -60,6 +60,8 @@ export interface LlmStatus {
 
 export interface ScanStatusResponse {
   status: ScanStatus
+  /** 1 = next to start. Only while queued. */
+  queue_position?: number | null
   progress: number
   findings: Finding[]
   modules: ModuleStatus[]
