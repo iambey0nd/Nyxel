@@ -27,6 +27,13 @@ help until scans produce the expected results on known-vulnerable sites
   something the site tries to protect.
 - **IDOR Tester counts 70 endpoints when the crawler found one page.** Check
   what it's guessing and whether those requests mean anything.
+- **Crawl runs far too slow under BAS stealth evasion.** The Apex Collector's
+  STEALTH profile adds 5-47s per page plus 30-45s "long pauses" — on an
+  authorized scan we want speed, not evasion. The per-module 300s timeout also
+  can't actually stop a hung crawl (threads can't be killed in Python), so a
+  timed-out crawl keeps running in the background. Add a hard wall-clock
+  deadline the crawl loop checks, and consider disabling stealth delays for
+  authorized scans.
 - **Crawl JavaScript-heavy sites better.** ember-table-site found only one
   page; single-page apps need route discovery from the JS bundle and
   in-page navigation.

@@ -31,6 +31,21 @@ PRIORITY_KEYWORDS = [
 LOGOUT_URL_PATTERN = re.compile(r'\b(log[-_]?out|sign[-_]?out|de-?auth|session[/_]?destroy)\b', re.I)
 
 
+def host_in_scope(url: str, target_host: str) -> bool:
+    """A crawl is authorized only for the target host and its subdomains.
+    Host-only (port stripped), case-insensitive, matched as exact host or a
+    dot-suffix subdomain -- never a substring, so "evil-example.com" and
+    "example.com.evil.com" are both out of scope for "example.com"."""
+    if not target_host:
+        return False
+    try:
+        h = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    th = target_host.lower()
+    return bool(h) and (h == th or h.endswith("." + th))
+
+
 def _looks_like_logout(url: str) -> bool:
     """
     Heuristic: does this URL look like it ends the current session?
@@ -89,6 +104,11 @@ class ApexCollector:
         In BAS mode: rotates user-agents, varies timing, and logs detection events.
         """
         if url in self.visited:
+            return None
+        # Scope gate (defense in depth — deep_crawl already filters the queue,
+        # but collect() can be called directly and a page can redirect off-site).
+        in_scope = getattr(self, "_in_scope", None)
+        if in_scope is not None and not in_scope(url):
             return None
         self.visited.add(url)
 
@@ -348,15 +368,21 @@ class ApexCollector:
         if not sitemap_urls:
             sitemap_urls = await self._fetch_sitemap(urljoin(base_url, '/sitemap.xml'))
 
-        # Proper netloc comparison, not a substring check — "domain in u"
-        # would incorrectly accept e.g. "notexample.com.evil.com" as
-        # belonging to target domain "example.com".
-        def _same_domain(u: str) -> bool:
-            try:
-                return urlparse(u).netloc == domain
-            except Exception:
-                return False
-        seed  = [start_url] + [u for u in sitemap_urls if _same_domain(u)]
+        # Scope gate: the crawler MUST stay on the authorized target host (and
+        # its subdomains) — the scan is only authorized for that host. Without
+        # this, a single off-site link in the target's page (e.g. a vendor
+        # footer link) pulls the crawler onto an unrelated domain and we end up
+        # sending scan traffic to a site nobody authorized. netloc is compared
+        # host-only (port stripped), case-insensitively, as exact host or a
+        # dot-suffix subdomain — never a substring, so "evil-example.com" and
+        # "example.com.evil.com" are both out of scope for "example.com".
+        target_host = (parsed.hostname or domain).lower()
+        self._scope_host = target_host
+
+        def _in_scope(u: str) -> bool:
+            return host_in_scope(u, target_host)
+        self._in_scope = _in_scope
+        seed  = [start_url] + [u for u in sitemap_urls if _in_scope(u)]
         queue = self._sort_queue(seed)
 
         results, count = [], 0
@@ -408,7 +434,8 @@ class ApexCollector:
                         # quietly stops finding anything real past that point.
                         if self.http_engine._cookies and _looks_like_logout(link):
                             continue
-                        if (link not in self.visited
+                        if (_in_scope(link)
+                                and link not in self.visited
                                 and link not in queue
                                 and not any(link.startswith(d)
                                             for d in robots['disallowed'])):

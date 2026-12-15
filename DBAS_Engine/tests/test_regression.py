@@ -1987,6 +1987,93 @@ class TestScanHeaders(unittest.TestCase):
         server._validate_extra_headers({"x-vercel-protection-bypass": "abc123"})
 
 
+import re as _re_sqli
+
+
+class TestCrawlerScopeGate(unittest.TestCase):
+    """The crawler must never queue a URL off the authorized target host --
+    a vendor/footer link pulled it onto www.microfocus.com during a scan of
+    zero.webappsecurity.com, sending traffic to an unauthorized domain."""
+
+    def _host_in_scope(self):
+        import os, sys
+        apex = os.path.join(os.path.dirname(os.path.dirname(__file__)), "modules", "apex_collector")
+        if apex not in sys.path:
+            sys.path.insert(0, apex)
+        from engine import host_in_scope
+        return host_in_scope
+
+    def test_subdomains_in_scope_other_domains_out(self):
+        f = self._host_in_scope()
+        th = "zero.webappsecurity.com"
+        self.assertTrue(f("http://zero.webappsecurity.com/login", th))
+        self.assertTrue(f("https://api.zero.webappsecurity.com/x", th))
+        self.assertFalse(f("https://www.microfocus.com/about", th))
+
+    def test_lookalike_hosts_rejected(self):
+        f = self._host_in_scope()
+        th = "example.com"
+        self.assertFalse(f("https://example.com.evil.com/", th))
+        self.assertFalse(f("https://evil-example.com/", th))
+        self.assertFalse(f("mailto:a@example.com", th))
+
+
+class TestTimeBasedSQLiDifferential(unittest.TestCase):
+    """Time-based SQLi must only fire when the response time TRACKS the
+    injected sleep length -- not on a uniformly slow site, a one-off spike,
+    or a failed/blocked request counted as a delay (the testaspnet/zero
+    false-positive class)."""
+
+    def _module(self, timing_fn):
+        from modules.sqli_scanner import SQLiScannerModule
+        m = SQLiScannerModule("http://t.example", {})
+
+        def fake_timed_get(url, timeout):
+            from urllib.parse import unquote
+            url = unquote(url)
+            n = 0
+            mm = _re_sqli.search(r"sleep\((\d+)\)", url, _re_sqli.I) or _re_sqli.search(r"0:0:(\d+)", url)
+            if mm:
+                n = int(mm.group(1))
+            return timing_fn(n)
+
+        m._timed_get = fake_timed_get
+        return m
+
+    def test_real_staircase_is_reported(self):
+        class R: status_code = 200
+        m = self._module(lambda n: (R(), 0.1 + n))  # delay == injected sleep
+        found = m._test_time_based("http://t.example/?test_id=1", {"test_id": ["1"]})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["type"], "time_based")
+
+    def test_uniformly_slow_site_is_not_reported(self):
+        class R: status_code = 200
+        m = self._module(lambda n: (R(), 5.0))  # every request slow, sleep ignored
+        found = m._test_time_based("http://t.example/?test_id=1", {"test_id": ["1"]})
+        self.assertEqual(found, [])
+
+    def test_one_off_spike_is_not_reported(self):
+        class R: status_code = 200
+        # short happens to be slow once; control and long are fast
+        timings = {0: 0.1, 3: 3.3, 6: 0.2}
+        m = self._module(lambda n: (R(), timings[n]))
+        found = m._test_time_based("http://t.example/?test_id=1", {"test_id": ["1"]})
+        self.assertEqual(found, [])
+
+    def test_failed_request_is_not_a_delay(self):
+        m = self._module(lambda n: (None, 30.0))  # timeout/connection error
+        found = m._test_time_based("http://t.example/?test_id=1", {"test_id": ["1"]})
+        self.assertEqual(found, [])
+
+    def test_blocked_control_is_skipped(self):
+        class R:
+            status_code = 403
+        m = self._module(lambda n: (R(), 0.1 + n))
+        found = m._test_time_based("http://t.example/?test_id=1", {"test_id": ["1"]})
+        self.assertEqual(found, [])
+
+
 class TestLabTargets(unittest.TestCase):
     """NYXEL_LAB_TARGETS lets admins scan listed practice sites without
     domain verification -- never other roles, never customer workspaces."""

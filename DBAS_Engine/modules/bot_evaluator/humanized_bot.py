@@ -177,6 +177,7 @@ class HumanizedBot:
         }
         if storage_state:
             kwargs["storage_state"] = storage_state
+        kwargs["ignore_https_errors"] = True
         return await browser.new_context(**kwargs)
 
     async def _default_session(self, page: Page):

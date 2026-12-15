@@ -180,6 +180,7 @@ class BrowserDriver:
         context = await self._browser.new_context(
             user_agent=effective_ua,
             viewport={"width": 1920, "height": 1080},
+            ignore_https_errors=True,
         )
         await _apply_scan_headers(context)
 
@@ -306,6 +307,7 @@ class BrowserDriver:
         context = await self._browser.new_context(
             user_agent=self.user_agent,
             viewport={"width": 1920, "height": 1080},
+            ignore_https_errors=True,
         )
         await _apply_scan_headers(context)
         page = await context.new_page()

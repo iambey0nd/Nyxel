@@ -47,7 +47,35 @@ def _pdf_safe(value) -> str:
     """
     if value is None:
         return ""
-    return _xml_escape(str(value))
+    return _xml_escape(_to_pdf_glyphs(str(value)))
+
+
+# Unicode punctuation the LLM/report text often contains that the PDF's base
+# Helvetica font can't draw (it renders them as a "box" / tofu). Map the common
+# ones to ASCII look-alikes; drop anything else outside Latin-1.
+_GLYPH_MAP = {
+    "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-",
+    "―": "-", "−": "-",            # hyphens / dashes / minus
+    "‘": "'", "’": "'", "‚": "'", "‛": "'",
+    "“": '"', "”": '"', "„": '"', "‟": '"',
+    "…": "...", "•": "*", " ": " ", " ": " ", " ": " ",
+    "→": "->", "←": "<-", "⇒": "=>",
+}
+
+
+def _to_pdf_glyphs(text: str) -> str:
+    out = []
+    for ch in text:
+        if ch in _GLYPH_MAP:
+            out.append(_GLYPH_MAP[ch])
+        elif ch in "\n\t" or 0x20 <= ord(ch) <= 0xFF:
+            out.append(ch)
+        else:
+            # Unsupported glyph (would render as a box): best-effort ASCII, else drop.
+            import unicodedata
+            norm = unicodedata.normalize("NFKD", ch).encode("ascii", "ignore").decode("ascii")
+            out.append(norm)
+    return "".join(out)
 
 def _class_to_display_name(class_name: str) -> str:
     """

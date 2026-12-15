@@ -1170,6 +1170,27 @@ def get_scan_depths(_=Depends(verify_api_key)):
     return SCAN_DEPTHS
 
 
+def _resolve_web_scheme(target: str) -> str:
+    """A web target typed without a scheme (e.g. "example.com") needs one. Try
+    HTTPS first, fall back to HTTP if HTTPS can't connect — expired/invalid
+    certs are IGNORED (a broken cert is a finding, not a reason to skip the
+    scan). Returns the original string unchanged if it already has a scheme."""
+    if urlparse(target).scheme:
+        return target
+    import requests as _rq
+    for scheme in ("https", "http"):
+        url = f"{scheme}://{target}"
+        try:
+            _rq.get(url, timeout=12, verify=False, allow_redirects=True,
+                    headers={"User-Agent": "Mozilla/5.0"})
+            return url
+        except _rq.exceptions.SSLError:
+            return url  # reachable over TLS, just a bad cert — scan it anyway
+        except _rq.RequestException:
+            continue
+    return f"https://{target}"  # nothing answered; default and let modules report it
+
+
 def _is_lab_target_for(host: str, principal) -> bool:
     from core.target_policy import lab_target_allowed
     from core.auth.db import SessionLocal
@@ -1297,6 +1318,12 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
     target_state.start_time = time.time()
     target_state.codebase_filename = req.codebase_filename
     is_network_target = not (req.scan_mode in ("SAST", "CONTAINER") or os.path.isdir(req.target))
+    if is_network_target and req.scan_mode != "NETWORK":
+        resolved = await asyncio.to_thread(_resolve_web_scheme, req.target)
+        if resolved != req.target:
+            req.target = resolved
+            target_state.target = resolved
+            target_state.logs.append(f"[*] Using {resolved}")
     extra_headers = (await asyncio.to_thread(_scan_headers_for, req, target_state.workspace_id)
                      if is_network_target else {})
     from core import scan_headers
