@@ -180,6 +180,22 @@ action needed on the scanning side.
 | `NYXEL_RAZORPAY_KEY_ID`, `NYXEL_RAZORPAY_KEY_SECRET` | Razorpay API keys (test keys while testing). Without them the Buy buttons are disabled. | unset |
 | `NYXEL_RAZORPAY_WEBHOOK_SECRET` | Secret of the Razorpay webhook pointed at `https://<your-domain>/api/billing/razorpay-webhook`, subscribed to `payment.captured` and `order.paid`. | unset |
 
+## Optional scanner tools
+
+- **nuclei** (the "Nuclei Scanner" module, in Standard and Deep scans):
+  thousands of community checks for known CVEs, exposed panels and
+  misconfigurations. Install it on the scanning server, then fetch the
+  templates once (and periodically after):
+
+  ```bash
+  brew install nuclei        # or: go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+  nuclei -update-templates
+  ```
+
+  Without it the module is reported as skipped. Settings (config keys,
+  CLI/engine only): `nuclei_rate_limit` (default 50 req/s),
+  `nuclei_timeout` (default 1200 s), `nuclei_include_info`.
+
 ## Workspaces (multi-tenancy)
 
 Every account belongs to exactly one workspace, and scans, reports,

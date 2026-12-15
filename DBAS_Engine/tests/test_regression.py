@@ -1726,6 +1726,61 @@ class TestOpenAPIImport(unittest.TestCase):
             parse_spec_text('{"hello": "world"}')
 
 
+class TestNucleiScanner(unittest.TestCase):
+    """The nuclei integration, against a stand-in binary that prints two
+    JSONL results (and a duplicate): findings get real CVSS/CWE/remediation
+    from the template, info is dropped by default, a missing binary skips
+    cleanly, and option-looking targets never reach the command line."""
+
+    FAKE = """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+assert args[0] == "-u" and "-exclude-tags" in args, args
+target = args[1]
+hit = {"template-id": "CVE-2099-0001", "matched-at": target + "/admin",
+       "info": {"name": "Demo RCE", "severity": "critical", "description": "Demo issue",
+                "remediation": "Upgrade demo to 2.0.", "reference": ["https://example.com/advisory"],
+                "classification": {"cwe-id": ["cwe-78"], "cvss-score": 9.8, "cve-id": ["CVE-2099-0001"]}}}
+print(json.dumps(hit)); print(json.dumps(hit))
+print(json.dumps({"template-id": "exposed-env", "matched-at": target + "/.env",
+                  "info": {"name": "Exposed .env", "severity": "high"}}))
+print("not json")
+"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.binary = os.path.join(self.dir, "nuclei")
+        with open(self.binary, "w") as f:
+            f.write(self.FAKE)
+        os.chmod(self.binary, 0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_findings_are_parsed_and_enriched(self):
+        from modules.nuclei_scanner import NucleiScannerModule
+        from core.cvss_scorer import get_cvss
+        from core.remediation_db import get_remediation
+        module = NucleiScannerModule("http://demo.example.com", {"nuclei_path": self.binary})
+        results = module.run()
+        self.assertEqual(len(results["findings"]), 2)
+        self.assertEqual({e["severity"] for e in module.poc_events}, {"Critical", "High"})
+        cvss = get_cvss("Nuclei_CVE-2099-0001")
+        self.assertEqual((cvss["score"], cvss["cwe"]), (9.8, "CWE-78"))
+        self.assertIn("Upgrade demo to 2.0.", get_remediation("Nuclei_CVE-2099-0001")["steps"])
+
+    def test_missing_binary_is_skipped_not_failed(self):
+        from modules.nuclei_scanner import NucleiScannerModule
+        results = NucleiScannerModule("http://demo.example.com", {"nuclei_path": "/nonexistent/nuclei"}).run()
+        self.assertTrue(results["skipped"])
+        self.assertIn("not installed", results["message"])
+
+    def test_option_like_target_never_runs(self):
+        from modules.nuclei_scanner import NucleiScannerModule
+        results = NucleiScannerModule("-config=/etc/passwd", {"nuclei_path": self.binary}).run()
+        self.assertTrue(results["skipped"])
+
+
 class TestAIReviewVerdicts(unittest.TestCase):
     """AI review closes each finding as confirmed, ruled out (only with a
     named protecting control), or needs follow-up, and can dispute the

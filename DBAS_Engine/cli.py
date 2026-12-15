@@ -17,7 +17,7 @@ Examples:
     )
     
     parser.add_argument("--target", default="", help="Target URL or local directory codebase path. Not required for maintenance flags that don't touch a target (--sast-update, --verify-audit-log).")
-    parser.add_argument("--modules", default="all", help="Comma-separated list of modules (apex,bot_eval,api_abuse,fairness,session,cred_stuff,dict_attack,rainbow,sqli,xss,idor,open_redirect,cors,ssrf,lfi,jwt,cmdi,ldapi,xpathi,ssti,xxe,nosqli,weakrand,file_upload,smuggling,distributed,code_scan) or 'all'")
+    parser.add_argument("--modules", default="all", help="Comma-separated list of modules (apex,bot_eval,api_abuse,fairness,session,cred_stuff,dict_attack,rainbow,sqli,xss,idor,open_redirect,cors,ssrf,lfi,jwt,cmdi,ldapi,xpathi,ssti,xxe,nosqli,nuclei,weakrand,file_upload,smuggling,distributed,code_scan) or 'all'")
     parser.add_argument("--username", default="testuser", help="Test username for auth/fairness modules")
     parser.add_argument("--password", default="testpass", help="Test password for auth/fairness modules")
     parser.add_argument("--protected-url", default="", help="Protected URL post-auth for token check")
@@ -407,6 +407,10 @@ Examples:
     if "all" in mods or "xxe" in mods:
         from modules.xxe_tester import XXETesterModule
         engine.register_module(XXETesterModule(args.target, config))
+
+    if "all" in mods or "nuclei" in mods:
+        from modules.nuclei_scanner import NucleiScannerModule
+        engine.register_module(NucleiScannerModule(args.target, config))
 
     if "all" in mods or "nosqli" in mods:
         from modules.nosql_injection_tester import NoSQLInjectionTesterModule

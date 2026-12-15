@@ -889,7 +889,7 @@ _ALL_DAST_MODULES = [
     "Privilege Escalation Tester", "API Data Exposure Tester", "API Abuse Tester",
     "Credential Stuffing Tester", "Dictionary Attack", "Rainbow Table Attack",
     "Bot Detection Evaluator", "Distributed Attack Assessor", "Fairness Under Pressure",
-    "Web Scraping Assessor",
+    "Web Scraping Assessor", "Nuclei Scanner",
 ]
 SCAN_DEPTHS = {
     "quick": {
@@ -1084,6 +1084,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
             from modules.ssti_tester import SSTITesterModule
             from modules.xxe_tester import XXETesterModule
             from modules.nosql_injection_tester import NoSQLInjectionTesterModule
+            from modules.nuclei_scanner import NucleiScannerModule
             from modules.weak_randomness_tester import WeakRandomnessTesterModule
             from modules.file_upload_tester import FileUploadTesterModule
             from modules.smuggling_tester import SmugglingTesterModule
@@ -1123,6 +1124,7 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 "SSTI Tester": SSTITesterModule,
                 "XXE Tester": XXETesterModule,
                 "NoSQL Injection Tester": NoSQLInjectionTesterModule,
+                "Nuclei Scanner": NucleiScannerModule,
                 "Weak Randomness Tester": WeakRandomnessTesterModule,
                 "File Upload Tester": FileUploadTesterModule,
                 "HTTP Smuggling Tester": SmugglingTesterModule,
@@ -2023,6 +2025,8 @@ def get_knowledge_base():
 
     entries = []
     for name, rem in REMEDIATION_DB.items():
+        if rem.get("dynamic"):
+            continue  # added at runtime for a scan's nuclei findings
         cvss = CVSS_DATABASE.get(name, {})
         entries.append({
             "name": name,

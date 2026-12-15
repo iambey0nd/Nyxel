@@ -434,6 +434,11 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
     label: 'Web Perimeter',
     modules: [
       {
+        name: 'Nuclei Scanner',
+        description:
+          'Runs the open-source nuclei engine’s community templates: thousands of checks for known CVEs, exposed admin panels, default credentials, misconfigurations and leaked files. Destructive and brute-force templates are excluded. Requires nuclei on the scanning server.',
+      },
+      {
         name: 'CORS Misconfiguration Checker',
         description:
           'Tests the Cross-Origin Resource Sharing policy for overly permissive rules (e.g. reflected or wildcard origins with credentials) that would let a malicious site read a logged-in user’s responses.',
