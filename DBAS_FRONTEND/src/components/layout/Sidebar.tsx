@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   ChevronUp,
   CreditCard,
+  Building2,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { api } from '../../lib/api'
@@ -36,6 +37,8 @@ interface NavItem {
   locked?: boolean
   /** Shown only in hosted (SaaS) mode. */
   saasOnly?: boolean
+  /** Shown only to hosted-mode operators. */
+  platformOnly?: boolean
 }
 
 const GROUPS: NavItem[][] = [
@@ -63,6 +66,7 @@ const GROUPS: NavItem[][] = [
   [
     { to: '/team', label: 'Team', icon: Users, roles: ['admin'] },
     { to: '/billing', label: 'Billing', icon: CreditCard, saasOnly: true },
+    { to: '/platform', label: 'Platform', icon: Building2, platformOnly: true },
     { to: '/settings', label: 'Settings', icon: Settings },
   ],
 ]
@@ -95,7 +99,10 @@ export function Sidebar() {
       <nav className="flex-1 space-y-3 overflow-y-auto px-2 pt-2 pb-3">
         {GROUPS.map((group, gi) => {
           const visible = group.filter(
-            (item) => (!item.roles || (user && item.roles.includes(user.role))) && (!item.saasOnly || isSaas),
+            (item) =>
+              (!item.roles || (user && item.roles.includes(user.role))) &&
+              (!item.saasOnly || isSaas) &&
+              (!item.platformOnly || !!user?.is_platform_admin),
           )
           if (visible.length === 0) return null
           return (

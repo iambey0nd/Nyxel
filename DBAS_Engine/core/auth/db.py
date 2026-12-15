@@ -58,11 +58,16 @@ def init_db():
             conn.execute(text("ALTER TABLE users ADD COLUMN email_verified_at TIMESTAMPTZ"))
             conn.execute(text("UPDATE users SET email_verified_at = COALESCE(created_at, now())"))
 
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ"))
+
         for table in ("users", "invites", "domains", "notification_integrations"):
             conn.execute(text(
                 f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR REFERENCES workspaces(id)"))
             conn.execute(text(
                 f"CREATE INDEX IF NOT EXISTS ix_{table}_workspace_id ON {table} (workspace_id)"))
+
+        conn.execute(text("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ"))
+        conn.execute(text("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended_reason VARCHAR"))
 
         # Domains used to be globally unique by hostname; ownership is now
         # proven per workspace.

@@ -51,6 +51,11 @@ def announce_setup_token_if_needed(db: Session) -> None:
         )
 
 
+def signups_open() -> bool:
+    """NYXEL_SIGNUPS_OPEN=0 makes a hosted install invite-only (closed beta)."""
+    return os.getenv("NYXEL_SIGNUPS_OPEN", "1").strip().lower() not in ("0", "false", "no")
+
+
 def _cookie_secure(request: Request) -> bool:
     forced = os.getenv("DBAS_COOKIE_SECURE", "").strip().lower()
     if forced in ("1", "true", "yes"):
@@ -80,6 +85,7 @@ class RegisterRequest(BaseModel):
     invite_token: str = ""
     setup_token: str = ""
     workspace_name: str = ""
+    accept_terms: bool = False
 
 
 VERIFY_TTL = timedelta(days=2)
@@ -174,6 +180,10 @@ def register(request: Request, req: RegisterRequest, response: Response, db: Ses
         role = invite.role
         invite.accepted_at = now
     elif is_saas():
+        if not signups_open():
+            raise HTTPException(status_code=403, detail="Sign-ups are invite-only right now.")
+        if not req.accept_terms:
+            raise HTTPException(status_code=400, detail="Please accept the Terms of Service and Acceptable Use Policy.")
         # Public sign-up: a new workspace the user owns. The inbox hasn't
         # been proven yet, so scanning waits for the emailed link.
         workspace = create_workspace(db, req.workspace_name or f"{req.name.strip() or req.email.split('@')[0]}'s workspace")
@@ -195,6 +205,7 @@ def register(request: Request, req: RegisterRequest, response: Response, db: Ses
         # the operator/admin chose for this address; a public sign-up
         # proves its inbox by clicking the emailed link.
         email_verified_at=None if needs_verification else now,
+        terms_accepted_at=now if req.accept_terms else None,
     )
     db.add(user)
     db.commit()
@@ -218,6 +229,8 @@ def login(request: Request, req: LoginRequest, response: Response, db: Session =
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="This account has been deactivated.")
+    if user.workspace is not None and user.workspace.suspended_at is not None:
+        raise HTTPException(status_code=403, detail="This workspace has been suspended. Contact support.")
 
     token = create_access_token(user.id, user.role, user.sessions_valid_after)
     _set_session_cookie(request, response, token)
@@ -241,8 +254,9 @@ def logout(
 
 
 @router.get("/api/auth/me")
-def me(user: User = Depends(get_current_user)):
-    return user.to_public_dict()
+def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from .dependencies import is_platform_admin
+    return {**user.to_public_dict(), "is_platform_admin": is_platform_admin(user, db)}
 
 
 @router.patch("/api/auth/me")
@@ -285,7 +299,7 @@ def setup_required(db: Session = Depends(get_db)):
     return {
         "setup_required": needs_setup,
         "mode": mode(),
-        "signup_enabled": is_saas() and not needs_setup,
+        "signup_enabled": is_saas() and not needs_setup and signups_open(),
     }
 
 

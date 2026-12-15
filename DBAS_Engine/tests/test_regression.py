@@ -1652,6 +1652,9 @@ class TestWorkspaceIsolation(unittest.TestCase):
             client = TestClient(self.server.app)
             r = client.post("/api/auth/register", json={
                 "email": email, "name": "Saas User", "password": "LongEnough123"})
+            self.assertEqual(r.status_code, 400)  # terms not accepted
+            r = client.post("/api/auth/register", json={
+                "email": email, "name": "Saas User", "password": "LongEnough123", "accept_terms": True})
             self.assertEqual(r.status_code, 200, r.text)
             body = r.json()
             self.assertFalse(body["email_verified"])
@@ -1780,6 +1783,113 @@ print("not json")
         from modules.nuclei_scanner import NucleiScannerModule
         results = NucleiScannerModule("-config=/etc/passwd", {"nuclei_path": self.binary}).run()
         self.assertTrue(results["skipped"])
+
+
+class TestPlatformAdmin(unittest.TestCase):
+    """The operator's cross-workspace panel: only default-workspace admins
+    in SaaS mode can see it; suspension locks a customer out and stops
+    their scans; the closed-beta switch closes public sign-up."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.operator_ws = _default_workspace_id()
+        from core.auth.db import SessionLocal
+        from core.auth.models import User
+        from core.auth.security import hash_password
+        from core.auth.workspaces import create_workspace
+        import uuid
+        cls.db = SessionLocal()
+        cls.tag = uuid.uuid4().hex[:8]
+        cls.customer_ws = create_workspace(cls.db, f"Platform customer {cls.tag}")
+        cls.operator = User(email=f"platform-op-{cls.tag}@example.com", name="Op", role="admin",
+                            hashed_password=hash_password("PlatformTest123!"), workspace_id=cls.operator_ws,
+                            email_verified_at=datetime.now().astimezone())
+        cls.customer = User(email=f"platform-cust-{cls.tag}@example.com", name="Cust", role="admin",
+                            hashed_password=hash_password("PlatformTest123!"), workspace_id=cls.customer_ws.id,
+                            email_verified_at=datetime.now().astimezone())
+        cls.db.add_all([cls.operator, cls.customer])
+        cls.db.commit()
+        for obj in (cls.customer_ws, cls.operator, cls.customer):
+            cls.db.refresh(obj)
+        cls.db.commit()
+        import server as server_module
+        cls.server = server_module
+
+    @classmethod
+    def tearDownClass(cls):
+        if not hasattr(cls, "db"):
+            return
+        from core.auth.models import User, Workspace, CreditEntry
+        cls.db.query(CreditEntry).filter(CreditEntry.workspace_id == cls.customer_ws.id).delete(synchronize_session=False)
+        cls.db.query(User).filter(User.id.in_([cls.operator.id, cls.customer.id])).delete(synchronize_session=False)
+        cls.db.query(Workspace).filter(Workspace.id == cls.customer_ws.id).delete(synchronize_session=False)
+        cls.db.commit()
+        cls.db.close()
+
+    def setUp(self):
+        self._env = mock.patch.dict(os.environ, {"NYXEL_MODE": "saas"})
+        self._env.start()
+        _reset_rate_limits()
+
+    def tearDown(self):
+        self._env.stop()
+        self.db.commit()
+
+    def _client(self, user):
+        from fastapi.testclient import TestClient
+        from core.auth.security import create_access_token
+        c = TestClient(self.server.app)
+        c.cookies.set("dbas_session", create_access_token(user.id, user.role, user.sessions_valid_after))
+        return c
+
+    def test_only_operator_admins_see_the_platform(self):
+        self.assertEqual(self._client(self.customer).get("/api/platform/overview").status_code, 404)
+        op = self._client(self.operator)
+        self.assertTrue(op.get("/api/auth/me").json()["is_platform_admin"])
+        self.assertFalse(self._client(self.customer).get("/api/auth/me").json()["is_platform_admin"])
+        self.assertEqual(op.get("/api/platform/overview").status_code, 200)
+        rows = op.get(f"/api/platform/workspaces?q=platform-cust-{self.tag}").json()
+        self.assertEqual([r["id"] for r in rows], [self.customer_ws.id])
+        with mock.patch.dict(os.environ, {"NYXEL_MODE": ""}):
+            self.assertEqual(op.get("/api/platform/overview").status_code, 404)
+
+    def test_credit_adjustment_and_suspension(self):
+        op, cust = self._client(self.operator), self._client(self.customer)
+        url = f"/api/platform/workspaces/{self.customer_ws.id}"
+        self.assertEqual(op.post(f"{url}/credits", json={"delta": 5, "note": "goodwill"}).json()["balance"], 5)
+        self.assertEqual(op.post(f"{url}/credits", json={"delta": -10}).status_code, 400)
+
+        scan_id = f"plat-{self.tag}"
+        st = self.server.ScanState(scan_id)
+        st.status, st.workspace_id, st.pending_req = "queued", self.customer_ws.id, object()
+        self.server.scans[scan_id] = st
+        try:
+            r = op.post(f"{url}/suspend", json={"suspended": True, "reason": "abuse"})
+            self.assertEqual(r.json(), {"suspended": True, "scans_stopped": 1})
+            self.assertEqual(st.status, "stopped")
+            self.assertEqual(cust.get("/api/auth/me").status_code, 401)
+            from fastapi.testclient import TestClient
+            r = TestClient(self.server.app).post("/api/auth/login", json={
+                "email": self.customer.email, "password": "PlatformTest123!"})
+            self.assertEqual(r.status_code, 403)
+            op.post(f"{url}/suspend", json={"suspended": False})
+            self.assertEqual(cust.get("/api/auth/me").status_code, 200)
+        finally:
+            self.server.scans.pop(scan_id, None)
+        self.assertEqual(op.post(f"/api/platform/workspaces/{self.operator_ws}/suspend",
+                                 json={"suspended": True}).status_code, 400)
+
+    def test_public_plans_and_closed_beta(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        plans = client.get("/api/billing/plans").json()
+        self.assertTrue(plans["enabled"])
+        self.assertEqual(plans["costs"]["DAST"], 2)
+        with mock.patch.dict(os.environ, {"NYXEL_SIGNUPS_OPEN": "0"}):
+            self.assertFalse(client.get("/api/auth/setup-required").json()["signup_enabled"])
+            r = client.post("/api/auth/register", json={
+                "email": f"beta-{self.tag}@example.com", "name": "B", "password": "LongEnough123", "accept_terms": True})
+            self.assertEqual(r.status_code, 403)
 
 
 class TestAIReviewVerdicts(unittest.TestCase):

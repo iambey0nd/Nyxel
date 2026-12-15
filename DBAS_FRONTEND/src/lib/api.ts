@@ -5,6 +5,10 @@ import type {
   CheckoutOrder,
   ScanDepth,
   ScanDepthId,
+  PlatformOverview,
+  PlatformWorkspaceDetail,
+  PlatformWorkspaceRow,
+  PublicPlans,
   DiscoveredAsset,
   DomainEntry,
   DomainVerificationMethod,
@@ -172,6 +176,28 @@ export const api = {
 
   getScanDepths: () => apiFetch<Record<ScanDepthId, ScanDepth>>('/api/scan/depths'),
 
+  // ── Platform administration (hosted mode, operators only) ───────────────
+  platformOverview: () => apiFetch<PlatformOverview>('/api/platform/overview'),
+
+  platformWorkspaces: (q: string) =>
+    apiFetch<PlatformWorkspaceRow[]>(`/api/platform/workspaces${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+
+  platformWorkspace: (id: string) => apiFetch<PlatformWorkspaceDetail>(`/api/platform/workspaces/${encodeURIComponent(id)}`),
+
+  platformAdjustCredits: (id: string, delta: number, note: string) =>
+    apiFetch<{ balance: number }>(`/api/platform/workspaces/${encodeURIComponent(id)}/credits`, {
+      method: 'POST',
+      body: JSON.stringify({ delta, note }),
+    }),
+
+  platformSetSuspended: (id: string, suspended: boolean, reason: string) =>
+    apiFetch<{ suspended: boolean; scans_stopped: number }>(`/api/platform/workspaces/${encodeURIComponent(id)}/suspend`, {
+      method: 'POST',
+      body: JSON.stringify({ suspended, reason }),
+    }),
+
+  publicPlans: () => apiFetch<PublicPlans>('/api/billing/plans'),
+
   // ── Billing (hosted mode) ───────────────────────────────────────────────
   getBilling: () => apiFetch<BillingOverview>('/api/billing'),
 
@@ -199,6 +225,7 @@ export const api = {
     inviteToken?: string,
     setupToken?: string,
     workspaceName?: string,
+    acceptTerms?: boolean,
   ) =>
     apiFetch<AuthUser>('/api/auth/register', {
       method: 'POST',
@@ -209,6 +236,7 @@ export const api = {
         invite_token: inviteToken || '',
         setup_token: setupToken || '',
         workspace_name: workspaceName || '',
+        accept_terms: !!acceptTerms,
       }),
     }),
 

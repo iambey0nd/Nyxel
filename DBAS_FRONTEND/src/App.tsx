@@ -30,6 +30,8 @@ import { AcceptInvitePage } from './pages/AcceptInvitePage'
 import { TeamPage } from './pages/TeamPage'
 import { ResetPasswordPage, VerifyEmailPage } from './pages/EmailLinkPages'
 import { BillingPage } from './pages/BillingPage'
+import { LegalPage } from './pages/LegalPage'
+import { PlatformPage } from './pages/PlatformPage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -53,6 +55,7 @@ export default function App() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/accept-invite" element={<AcceptInvitePage />} />
             <Route path="/verify-email" element={<VerifyEmailPage />} />
+            <Route path="/legal/:doc" element={<LegalPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
 
             <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
@@ -77,6 +80,7 @@ export default function App() {
             <Route path="/scan/:scanId/report" element={<ProtectedRoute><ReportPage /></ProtectedRoute>} />
             <Route path="/scan/:scanId/finding/:findingIndex" element={<ProtectedRoute><FindingDetailPage /></ProtectedRoute>} />
             <Route path="/billing" element={<ProtectedRoute><BillingPage /></ProtectedRoute>} />
+            <Route path="/platform" element={<ProtectedRoute><PlatformPage /></ProtectedRoute>} />
             <Route path="/team" element={<ProtectedRoute requireRole={['admin']}><TeamPage /></ProtectedRoute>} />
 
             <Route path="*" element={<Navigate to="/" replace />} />

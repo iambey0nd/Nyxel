@@ -228,6 +228,8 @@ export interface AuthUser {
   email_verified: boolean
   workspace: Workspace | null
   created_at: string
+  /** Hosted mode: an operator who can see every workspace. Only on /api/auth/me. */
+  is_platform_admin?: boolean
 }
 
 export interface SetupStatus {
@@ -618,4 +620,69 @@ export interface ModuleCoverage {
   request_count: number
   endpoints: CoverageEndpoint[]
   truncated?: boolean
+}
+
+export interface PlatformOverview {
+  workspaces: number
+  users: number
+  signups_30d: number
+  scans_30d: number
+  running_scans: number
+  queued_scans: number
+  /** currency -> smallest-unit total */
+  revenue: Record<string, number>
+  revenue_30d: Record<string, number>
+}
+
+export interface PlatformWorkspaceRow {
+  id: string
+  name: string
+  created_at: string | null
+  owner_email: string | null
+  members: number
+  balance: number
+  scans: number
+  suspended: boolean
+  is_operator: boolean
+}
+
+export interface PlatformWorkspaceDetail {
+  id: string
+  name: string
+  created_at: string | null
+  suspended_at: string | null
+  suspended_reason: string | null
+  is_operator: boolean
+  balance: number
+  members: AuthUser[]
+  ledger: CreditLedgerEntry[]
+  scans: Array<{
+    id: string
+    type: string | null
+    target: string | null
+    status: string
+    operator: string | null
+    credits: number
+    error: string | null
+    created_at: string | null
+    finished_at: string | null
+  }>
+  payments: Array<{
+    id: string
+    pack_id: string
+    credits: number
+    amount: number
+    currency: string
+    status: string
+    created_at: string | null
+    paid_at: string | null
+  }>
+}
+
+export interface PublicPlans {
+  enabled: boolean
+  currency: string
+  trial_credits: number
+  costs: Record<'DAST' | 'NETWORK' | 'SAST', number>
+  packs: CreditPack[]
 }

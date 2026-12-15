@@ -53,6 +53,9 @@ class Workspace(Base):
     id = Column(String, primary_key=True, default=_uuid)
     name = Column(String, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    # Set by a platform admin; members can't sign in or scan while set.
+    suspended_at = Column(DateTime(timezone=True), nullable=True)
+    suspended_reason = Column(String, nullable=True)
 
     def to_public_dict(self) -> dict:
         return {
@@ -81,6 +84,9 @@ class User(Base):
     # before scanning; accounts that existed before this column are marked
     # verified by init_db.
     email_verified_at = Column(DateTime(timezone=True), nullable=True)
+    # When the user accepted the Terms of Service and Acceptable Use Policy
+    # (required for public sign-up in SaaS mode).
+    terms_accepted_at = Column(DateTime(timezone=True), nullable=True)
 
     def to_public_dict(self) -> dict:
         """Never include hashed_password — this is what any API response

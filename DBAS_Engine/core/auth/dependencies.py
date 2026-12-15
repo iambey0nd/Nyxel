@@ -41,6 +41,8 @@ def user_from_session(token: Optional[str], db: Session) -> Optional[User]:
     user = db.get(User, payload.get("sub"))
     if not user or not user.is_active:
         return None
+    if user.workspace is not None and user.workspace.suspended_at is not None:
+        return None
     if payload.get("sv") != session_version(user.sessions_valid_after):
         return None
     return user
@@ -53,6 +55,20 @@ def get_current_user(
     user = user_from_session(dbas_session, db)
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated — please log in.")
+    return user
+
+
+def is_platform_admin(user: User, db: Session) -> bool:
+    """Operators of a hosted (SaaS) Nyxel: admins of the default (first)
+    workspace. Self-hosted installs have no platform level."""
+    from ..mode import is_saas
+    from .workspaces import default_workspace_id
+    return is_saas() and user.role == "admin" and user.workspace_id == default_workspace_id(db)
+
+
+def require_platform_admin(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
+    if not is_platform_admin(user, db):
+        raise HTTPException(status_code=404, detail="Not found.")
     return user
 
 

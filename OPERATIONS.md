@@ -172,6 +172,7 @@ action needed on the scanning side.
 | `NYXEL_MAX_SCAN_MINUTES` | Hard time limit per scan; a scan that hits it fails and is refunded. | `180` |
 | `FORWARDED_ALLOW_IPS` | uvicorn: proxies trusted for `X-Forwarded-For`/`-Proto`. Correct client IPs matter for login rate limiting and the Secure cookie flag. | `127.0.0.1` (a proxy on the same host) |
 | `NYXEL_MODE` | `saas` turns on public sign-up (each sign-up gets its own workspace), requires a verified email before scanning, and refuses every non-public or unverified target (`DBAS_ALLOW_INTERNAL_TARGETS` is ignored). Unset = self-hosted: one team, invite-only. | unset (self-hosted) |
+| `NYXEL_SIGNUPS_OPEN` | `0` makes a hosted install invite-only (closed beta): no public sign-up. | `1` |
 | `NYXEL_MAX_SCANS_PER_WORKSPACE` | Concurrent scans one workspace may run (0 = no per-workspace limit). | `1` in SaaS mode, `0` otherwise |
 | `NYXEL_DEFAULT_WORKSPACE_NAME` | Name of the workspace created for the first admin (and for accounts that existed before workspaces). | `Default workspace` |
 | `NYXEL_SMTP_HOST`, `NYXEL_SMTP_PORT`, `NYXEL_SMTP_USER`, `NYXEL_SMTP_PASSWORD`, `NYXEL_EMAIL_FROM` | Outgoing email for verification links, password resets and invites. Any SMTP provider works (Resend, Postmark, SES, Brevo). Without `NYXEL_SMTP_HOST` emails are printed to the server console — fine locally, required in SaaS mode. | unset (console) |
@@ -231,6 +232,26 @@ viewer) apply within the workspace.
 - The `X-API-Key` acts in the default (oldest) workspace.
 - A forgotten password can be reset from the sign-in page; without SMTP
   the reset link is printed in the server console.
+
+## Platform administration (SaaS mode)
+
+Admins of the first (operator) workspace get a **Platform** page: totals,
+revenue, every customer workspace with its members, balance, scans and
+payments, manual credit adjustments (shown to the customer as
+"Adjustment"), and **Suspend workspace**, which signs its members out,
+blocks sign-in and new scans, and stops its running and queued scans. The
+operator workspace itself can't be suspended. Other users get a 404 for
+the `/api/platform/*` routes.
+
+## Legal pages
+
+`/legal/terms`, `/legal/acceptable-use`, `/legal/privacy` and
+`/legal/refunds` are drafts in `DBAS_FRONTEND/src/lib/legalContent.ts`.
+Before launch: fill in every `[bracketed]` placeholder (company name,
+contact, jurisdiction, providers, retention periods), have a lawyer review
+them, then set `LEGAL_DRAFT = false` to remove the draft banner and
+rebuild the frontend. Public sign-up requires accepting the Terms and
+Acceptable Use Policy; the time is stored on the user (`terms_accepted_at`).
 
 ## Credits and payments (SaaS mode)
 

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ShieldCheck } from 'lucide-react'
 import { Card, CardBody } from '../components/ui/Card'
@@ -58,13 +58,14 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [setupToken, setSetupToken] = useState('')
   const [workspaceName, setWorkspaceName] = useState('')
+  const [acceptTerms, setAcceptTerms] = useState(false)
 
   const creating = isSetup || view === 'signup'
 
   const submit = useMutation({
     mutationFn: () => {
       if (isSetup) return api.register(email, name, password, undefined, setupToken, workspaceName)
-      if (view === 'signup') return api.register(email, name, password, undefined, undefined, workspaceName)
+      if (view === 'signup') return api.register(email, name, password, undefined, undefined, workspaceName, acceptTerms)
       return api.login(email, password)
     },
     onSuccess: () => {
@@ -217,6 +218,29 @@ export function LoginPage() {
                 Forgot password?
               </button>
             </div>
+          )}
+
+          {view === 'signup' && !isSetup && (
+            <label className="flex items-start gap-2 text-xs text-text-secondary">
+              <input
+                type="checkbox"
+                checked={acceptTerms}
+                onChange={(e) => setAcceptTerms(e.target.checked)}
+                className="mt-0.5"
+                required
+              />
+              <span>
+                I agree to the{' '}
+                <Link to="/legal/terms" target="_blank" className={linkClass}>
+                  Terms of Service
+                </Link>{' '}
+                and{' '}
+                <Link to="/legal/acceptable-use" target="_blank" className={linkClass}>
+                  Acceptable Use Policy
+                </Link>
+                , and I’ll only test systems I’m authorized to test.
+              </span>
+            </label>
           )}
 
           {submit.isError && <ErrorNote error={submit.error} />}

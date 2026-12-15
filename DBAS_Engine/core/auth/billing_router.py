@@ -30,6 +30,18 @@ class VerifyPaymentRequest(BaseModel):
     razorpay_signature: str
 
 
+@router.get("/api/billing/plans")
+def public_plans():
+    """Public (no sign-in) pricing for the marketing Pricing page."""
+    return {
+        "enabled": is_saas(),
+        "currency": billing.currency(),
+        "trial_credits": billing.trial_credits(),
+        "costs": {t: billing.scan_cost(t) for t in ("DAST", "NETWORK", "SAST")},
+        "packs": [p.to_public_dict() for p in billing.packs()],
+    }
+
+
 @router.get("/api/billing")
 def billing_overview(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     metered = billing.is_metered(db, user.workspace_id)

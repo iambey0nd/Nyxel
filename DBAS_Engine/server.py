@@ -38,6 +38,7 @@ from core.auth import domains_router
 from core.auth import github_router
 from core.auth import integrations_router
 from core.auth import billing_router
+from core.auth import platform_router
 app = FastAPI(title="Nyxel Scan Backend")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -69,6 +70,7 @@ app.include_router(domains_router.router)
 app.include_router(github_router.router)
 app.include_router(integrations_router.router)
 app.include_router(billing_router.router)
+app.include_router(platform_router.router)
 
 
 @app.get("/api/health")
@@ -994,6 +996,29 @@ async def _run_job(req: "ScanStartRequest", scan_id: str, runner) -> None:
             await asyncio.to_thread(_job_update, scan_id, status=final, finished_at=_utcnow(),
                                     error=(state.error or None) and str(state.error)[:500])
         _dispatch()
+
+
+def _stop_workspace_scans(workspace_id: str) -> int:
+    """Suspension: drop the workspace's queued scans and stop running ones."""
+    stopped = 0
+    for st in list(scans.values()):
+        if st.workspace_id != workspace_id:
+            continue
+        if st.status == "queued":
+            st.status, st.pending_req = "stopped", None
+            st.logs.append("[-] Cancelled: workspace suspended.")
+            _job_update(st.scan_id, status="stopped", finished_at=_utcnow(), request=None, authorization=None)
+            stopped += 1
+        elif st.status == "running":
+            st.status = "stopped"
+            st.logs.append("[-] Stopped: workspace suspended.")
+            if st.active_task and not st.active_task.done():
+                st.active_task.cancel()
+            stopped += 1
+    return stopped
+
+
+app.state.on_workspace_suspended = _stop_workspace_scans
 
 
 @app.on_event("startup")
