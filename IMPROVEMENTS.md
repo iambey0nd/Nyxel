@@ -18,6 +18,15 @@ help until scans produce the expected results on known-vulnerable sites
   recommends CAPTCHAs to a site that already challenges every visitor.
   Skip the finding when the site has bot protection, or when it's a public
   static site where scraping isn't a risk.
+- **Noise findings on static pages.** On testaspnet's static `/ads/def.html`
+  (488-byte HTML, no links or forms) the scan reported "Playwright Headless
+  Bypass" (Bot Evaluator) and "Rate Limit Bypass" (API Abuse Tester, "200
+  after 51 requests") as Medium. A public static page with no bot protection
+  and no API isn't vulnerable for being reachable by a browser or for
+  serving 51 GETs. Only report these when the endpoint is an API, a login, or
+  something the site tries to protect.
+- **IDOR Tester counts 70 endpoints when the crawler found one page.** Check
+  what it's guessing and whether those requests mean anything.
 - **Crawl JavaScript-heavy sites better.** ember-table-site found only one
   page; single-page apps need route discovery from the JS bundle and
   in-page navigation.
