@@ -38,6 +38,18 @@ export interface ScanStartRequest {
   llm_validate?: boolean
   llm_provider?: 'anthropic' | 'groq' | 'ollama'
   llm_model?: string
+  /** From api.uploadApiSpec; web app pentests only. */
+  openapi_spec_id?: string
+  scan_depth?: ScanDepthId
+}
+
+export type ScanDepthId = 'quick' | 'standard' | 'deep'
+
+export interface ScanDepth {
+  label: string
+  description: string
+  modules: string[]
+  max_pages: number
 }
 
 export interface LlmStatus {

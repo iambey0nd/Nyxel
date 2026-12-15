@@ -1600,6 +1600,25 @@ class TestWorkspaceIsolation(unittest.TestCase):
         finally:
             shutil.rmtree(os.path.dirname(path), ignore_errors=True)
 
+    def test_api_specs_are_private_to_the_workspace(self):
+        spec = json.dumps({"openapi": "3.0.0", "info": {"title": "Iso API"},
+                           "paths": {"/a": {"get": {}}, "/b": {"get": {}}}})
+        a = self._client_for(self.user_a)
+        r = a.post("/api/scan/upload-api-spec", files={"file": ("api.json", spec, "application/json")})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["endpoint_count"], 2)
+        spec_id = r.json()["spec_id"]
+        from core.auth.workspaces import Principal
+        try:
+            self.assertEqual(self.server._resolve_spec_path(spec_id, Principal(self.ws_a.id))[-4:], ".txt")
+            with self.assertRaises(self.server.HTTPException) as ctx:
+                self.server._resolve_spec_path(spec_id, Principal(self.ws_b.id))
+            self.assertEqual(ctx.exception.status_code, 404)
+            bad = a.post("/api/scan/upload-api-spec", files={"file": ("x.json", '{"x": 1}', "application/json")})
+            self.assertEqual(bad.status_code, 400)
+        finally:
+            shutil.rmtree(os.path.join(self.server.UPLOADS_DIR, spec_id), ignore_errors=True)
+
     def test_suppressions_are_private_to_the_workspace(self):
         self._add_record(self.ws_a.id, f"iso-supp-{self.tag}", "")
         b = self._client_for(self.user_b)
@@ -1671,6 +1690,40 @@ class TestWorkspaceIsolation(unittest.TestCase):
             self.assertEqual(fresh.post("/api/auth/login", json={"email": email, "password": "NewPassword456"}).status_code, 200)
         self.db.expire_all()
         self.assertIsNotNone(self.db.query(User).filter(User.email == email).first().email_verified_at)
+
+
+class TestOpenAPIImport(unittest.TestCase):
+    """Spec endpoints must come out directly testable: path templates
+    filled, documented query parameters in the URL (injection modules only
+    test parameters they see there), Swagger 2 basePath/body params handled."""
+
+    def test_openapi3_paths_queries_and_bodies(self):
+        from core.openapi_import import spec_to_pages
+        spec = {"openapi": "3.0.0", "servers": [{"url": "https://api.example.com/v1"}], "paths": {
+            "/users/{id}": {
+                "parameters": [{"name": "id", "in": "path", "schema": {"type": "integer", "example": 7}}],
+                "get": {"parameters": [{"name": "fields", "in": "query", "schema": {"type": "string"}}]},
+                "put": {"requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/U"}}}}},
+            }}, "components": {"schemas": {"U": {"properties": {"name": {"type": "string"}, "accountId": {"type": "integer"}}}}}}
+        [page] = spec_to_pages(spec, "https://target.example.com/")
+        self.assertEqual(page["url"], "https://target.example.com/v1/users/7?fields=test")
+        self.assertEqual(page["json_body_string_fields"], ["name"])
+        self.assertEqual(page["json_body_numeric_id_fields"], ["accountId"])
+
+    def test_swagger2_base_path_and_body(self):
+        from core.openapi_import import spec_to_pages
+        spec = {"swagger": "2.0", "basePath": "/v2", "paths": {
+            "/pet/findByStatus": {"get": {"parameters": [{"name": "status", "in": "query", "type": "string", "enum": ["available"]}]}},
+            "/pet": {"post": {"parameters": [{"name": "body", "in": "body", "schema": {"$ref": "#/definitions/Pet"}}]}},
+        }, "definitions": {"Pet": {"properties": {"name": {"type": "string", "example": "doggie"}}}}}
+        pages = {p["url"]: p for p in spec_to_pages(spec, "https://petstore.example.com")}
+        self.assertIn("https://petstore.example.com/v2/pet/findByStatus?status=available", pages)
+        self.assertEqual(pages["https://petstore.example.com/v2/pet"]["json_body_example"], {"name": "doggie"})
+
+    def test_rejects_non_spec(self):
+        from core.openapi_import import OpenAPIError, parse_spec_text
+        with self.assertRaises(OpenAPIError):
+            parse_spec_text('{"hello": "world"}')
 
 
 class TestAIReviewVerdicts(unittest.TestCase):
@@ -1978,6 +2031,22 @@ class TestDeploymentHardening(unittest.TestCase):
         self.assertEqual(self.client.get("/api/scan/history").status_code, 401)
         self.assertEqual(self.client.get(f"/api/scan/history?api_key={self.KEY}").status_code, 401)
         self.assertEqual(self.client.get("/api/scan/history", headers=self.h).status_code, 200)
+
+    def test_scan_depth_picks_modules_and_crawl_size(self):
+        captured = {}
+
+        async def capture(req, scan_id):
+            captured["req"] = req
+        body = {"target": "http://127.0.0.1:9/", "confirm_authorized": "lab", "intelligent_mode": False}
+        with mock.patch.dict(os.environ, {"DBAS_ALLOW_INTERNAL_TARGETS": "1"}), \
+                mock.patch.object(self.server, "run_scan_task", capture):
+            self.assertEqual(self._start(**body, scan_depth="extreme").status_code, 400)
+            r = self._start(**body, scan_depth="quick")
+            self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(captured["req"].modules, self.server.SCAN_DEPTHS["quick"]["modules"])
+        self.assertNotIn("Dictionary Attack", self.server.SCAN_DEPTHS["standard"]["modules"])
+        self.assertIn("Dictionary Attack", self.server.SCAN_DEPTHS["deep"]["modules"])
+        self.server.scans.pop(r.json()["scan_id"], None)
 
     def test_network_target_cannot_inject_nmap_options(self):
         r = self._start(target="--script=/tmp/x.nse", scan_mode="NETWORK", confirm_authorized="t")

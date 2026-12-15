@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ChevronDown, ExternalLink, Globe, KeyRound, Layers, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react'
+import { ChevronDown, ExternalLink, FileCode2, Globe, KeyRound, Layers, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
@@ -10,13 +10,14 @@ import { AuthorizationCard, type AuthMode } from '../components/scan/Authorizati
 import { AIValidationToggle, resolvePreferredProvider } from '../components/scan/AIValidationToggle'
 import { cn, hostnameOf, isPublicHostname } from '../lib/utils'
 import { api, ApiError } from '../lib/api'
-import { DAST_MODULE_GROUPS, type ScanStartRequest } from '../lib/types'
+import { DAST_MODULE_GROUPS, type ScanDepthId, type ScanStartRequest } from '../lib/types'
 
 // A pentest is only meaningful if it probes every class of exposure, so
 // every scan runs the full module battery -- there is no per-module opt
 // out. This list is sent as-is on submit; the modules section below is a
 // read-only catalogue that explains what each stage does.
 const ALL_MODULES = DAST_MODULE_GROUPS.flatMap((g) => g.modules.map((m) => m.name))
+const DEPTH_ORDER: ScanDepthId[] = ['quick', 'standard', 'deep']
 
 export function NewScanPage() {
   const navigate = useNavigate()
@@ -40,6 +41,12 @@ export function NewScanPage() {
   const [jwtToken, setJwtToken] = useState('')
   const [jwtCookieName, setJwtCookieName] = useState('')
   const [ssrfCallbackUrl, setSsrfCallbackUrl] = useState('')
+  const [depth, setDepth] = useState<ScanDepthId>('standard')
+  const { data: depths } = useQuery({ queryKey: ['scan-depths'], queryFn: api.getScanDepths, staleTime: Infinity })
+  // Until the presets load, fall back to the full list rather than an empty one.
+  const selectedModules = depths?.[depth]?.modules ?? ALL_MODULES
+  const [apiSpec, setApiSpec] = useState<{ spec_id: string; filename: string; title: string | null; endpoint_count: number } | null>(null)
+  const specUpload = useMutation({ mutationFn: api.uploadApiSpec, onSuccess: setApiSpec })
 
   const startScan = useMutation({
     mutationFn: (req: ScanStartRequest) => api.startScan(req),
@@ -68,7 +75,8 @@ export function NewScanPage() {
     if (!canSubmit) return
     startScan.mutate({
       target: target.trim(),
-      modules: ALL_MODULES,
+      modules: selectedModules,
+      scan_depth: depths ? depth : undefined,
       username: username || undefined,
       password: password || undefined,
       protected_url: protectedUrl || undefined,
@@ -82,6 +90,7 @@ export function NewScanPage() {
       authorization_path: !isDomainTarget && authMode === 'file' ? authorizationPath.trim() : undefined,
       llm_validate: llmValidate,
       llm_provider: resolvePreferredProvider(llmStatus),
+      openapi_spec_id: apiSpec?.spec_id,
     })
   }
 
@@ -101,6 +110,47 @@ export function NewScanPage() {
               value={target}
               onChange={(e) => setTarget(e.target.value)}
             />
+            <div className="mt-4 space-y-1.5">
+              <p className="text-sm font-medium text-text">
+                API specification <span className="font-normal text-text-muted">(optional)</span>
+              </p>
+              <p className="text-xs text-text-muted">
+                Upload an OpenAPI or Swagger file (JSON or YAML) and every documented endpoint is tested, not just the
+                ones the crawler finds.
+              </p>
+              {apiSpec ? (
+                <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">
+                  <FileCode2 className="size-4 text-accent" />
+                  <span className="min-w-0 break-all">
+                    {apiSpec.title || apiSpec.filename} · {apiSpec.endpoint_count} endpoint
+                    {apiSpec.endpoint_count === 1 ? '' : 's'}
+                  </span>
+                  <button type="button" className="text-xs font-medium text-accent hover:underline" onClick={() => setApiSpec(null)}>
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-sm text-text-secondary hover:border-border-strong">
+                  <FileCode2 className="size-4" />
+                  {specUpload.isPending ? 'Uploading…' : 'Choose spec file'}
+                  <input
+                    type="file"
+                    accept=".json,.yaml,.yml"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) specUpload.mutate(f)
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+              )}
+              {specUpload.isError && (
+                <p className="text-xs text-critical">
+                  {specUpload.error instanceof ApiError ? specUpload.error.message : 'Upload failed.'}
+                </p>
+              )}
+            </div>
           </CardBody>
         </Card>
 
@@ -146,20 +196,41 @@ export function NewScanPage() {
           />
         )}
 
-        {/* Modules */}
+        {/* Depth + modules */}
         <Card>
           <CardHeader
-            title="Modules"
-            subtitle={`All ${ALL_MODULES.length} modules run on every scan — click any to see what it does`}
+            title="Scan depth"
+            subtitle={`${selectedModules.length} of ${ALL_MODULES.length} modules run at this depth — click any to see what it does`}
             action={<ShieldCheck className="size-4 text-accent" />}
           />
           <CardBody className="space-y-4">
+            {depths && (
+              <div className="grid gap-2 sm:grid-cols-3">
+                {DEPTH_ORDER.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setDepth(id)}
+                    aria-pressed={depth === id}
+                    className={cn(
+                      'rounded-lg border px-3 py-2.5 text-left transition-colors',
+                      depth === id ? 'border-accent bg-accent-soft' : 'border-border hover:bg-surface-alt',
+                    )}
+                  >
+                    <span className="flex items-center justify-between text-sm font-semibold text-text">
+                      {depths[id].label}
+                      <span className="text-xs font-normal text-text-muted">{depths[id].modules.length} modules</span>
+                    </span>
+                    <span className="mt-1 block text-xs leading-relaxed text-text-muted">{depths[id].description}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex items-start gap-2 rounded-lg border border-accent/20 bg-accent-soft px-3 py-2.5 text-xs text-text-muted">
               <Sparkles className="mt-0.5 size-3.5 shrink-0 text-accent-text" />
               <span>
-                A thorough pentest surfaces every class of exposure, so Nyxel runs the full battery on every
-                target. In intelligent mode a module is automatically skipped only when the target has no
-                surface for it (e.g. no forms means no SQL injection to test) — never by manual toggle.
+                In intelligent mode a module is also skipped automatically when the target has no surface for it
+                (e.g. no forms means no SQL injection to test).
               </span>
             </div>
             {DAST_MODULE_GROUPS.map((group) => (
@@ -171,14 +242,21 @@ export function NewScanPage() {
                 <div className="space-y-1.5">
                   {group.modules.map((m) => {
                     const isOpen = expandedModule === m.name
+                    const included = selectedModules.includes(m.name)
                     return (
-                      <div key={m.name} className="overflow-hidden rounded-lg border border-border bg-bg">
+                      <div
+                        key={m.name}
+                        className={cn('overflow-hidden rounded-lg border border-border bg-bg', !included && 'opacity-45')}
+                      >
                         <button
                           className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface-alt"
                           onClick={() => setExpandedModule(isOpen ? null : m.name)}
                           aria-expanded={isOpen}
                         >
-                          <span className="text-sm font-medium text-text">{m.name}</span>
+                          <span className="text-sm font-medium text-text">
+                            {m.name}
+                            {!included && <span className="ml-2 text-xs font-normal text-text-muted">not at this depth</span>}
+                          </span>
                           <ChevronDown
                             className={cn('size-4 shrink-0 text-text-muted transition-transform', isOpen && 'rotate-180')}
                           />
@@ -277,7 +355,7 @@ export function NewScanPage() {
           <p className="text-xs text-text-muted">
             {!authorizationGiven
               ? 'Authorization is required before a scan can launch.'
-              : `Ready to scan ${target || 'target'} across all ${ALL_MODULES.length} modules.`}
+              : `Ready for a ${depths?.[depth]?.label.toLowerCase() ?? ''} scan of ${target || 'target'} with ${selectedModules.length} modules.`}
           </p>
           <Button size="lg" icon={<Sparkles className="size-4" />} disabled={!canSubmit} loading={startScan.isPending} onClick={handleSubmit}>
             Launch Scan

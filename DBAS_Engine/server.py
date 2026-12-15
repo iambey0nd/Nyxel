@@ -386,6 +386,50 @@ async def upload_codebase(request: Request, file: UploadFile = File(...), princi
     return {"path": extract_dir, "filename": file.filename}
 
 
+MAX_SPEC_BYTES = 5 * 1024 * 1024
+SPEC_FILENAME = "openapi_spec.txt"
+
+
+@app.post("/api/scan/upload-api-spec")
+@limiter.limit("20/minute")
+async def upload_api_spec(request: Request, file: UploadFile = File(...), principal=Depends(require_scan_write_access)):
+    """Stores an OpenAPI/Swagger spec (JSON or YAML) for a web app pentest,
+    so the scanners test every documented endpoint instead of only what the
+    crawler finds. Returns an id to pass as openapi_spec_id; the scan never
+    takes a server path or URL from the client."""
+    from core.openapi_import import OpenAPIError, parse_spec_text, spec_to_pages
+    raw = await file.read(MAX_SPEC_BYTES + 1)
+    if len(raw) > MAX_SPEC_BYTES:
+        raise HTTPException(status_code=413, detail="Spec files can be at most 5MB.")
+    try:
+        text = raw.decode("utf-8")
+        spec = parse_spec_text(text)
+        endpoint_count = len(spec_to_pages(spec, "https://example.invalid/"))
+    except (UnicodeDecodeError, OpenAPIError) as e:
+        raise HTTPException(status_code=400, detail=f"Couldn't read that spec: {e}")
+    spec_id = str(uuid.uuid4())
+    dest_dir = os.path.join(UPLOADS_DIR, spec_id)
+    os.makedirs(dest_dir, exist_ok=True)
+    with open(os.path.join(dest_dir, SPEC_FILENAME), "w", encoding="utf-8") as f:
+        f.write(text)
+    _mark_upload_owner(dest_dir, principal.workspace_id)
+    _prune_old_uploads()
+    title = (spec.get("info") or {}).get("title") if isinstance(spec.get("info"), dict) else None
+    return {"spec_id": spec_id, "filename": file.filename, "title": title, "endpoint_count": endpoint_count}
+
+
+def _resolve_spec_path(spec_id: str, principal) -> str:
+    """The stored spec file for an id the caller's workspace uploaded."""
+    try:
+        uuid.UUID(spec_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid API spec id.")
+    path = os.path.join(UPLOADS_DIR, spec_id, SPEC_FILENAME)
+    if not os.path.isfile(path) or _upload_workspace(path) != principal.workspace_id:
+        raise HTTPException(status_code=404, detail="API spec not found. Upload it again.")
+    return path
+
+
 class ImportGithubRepoRequest(BaseModel):
     full_name: str  # "owner/repo"
     branch: str = ""  # empty -> use the repo's default branch
@@ -700,6 +744,7 @@ class ScanState:
         self.created_by_id = None
         self.scan_type = None
         self.credits_charged = 0  # refunded if the scan fails on our side
+        self.openapi_spec_path = None  # validated in start_scan
 
         # Dynamic stats
         self.requests_count = 0
@@ -821,6 +866,58 @@ def _record_finished_scan(state: "ScanState") -> None:
         db.close()
 
 
+# Web app pentest depths. Quick covers the highest-yield checks; Standard
+# adds everything except the heavy attack simulations (brute force, bot and
+# load behaviour), which are slow and noisy against production; Deep runs
+# all of it with a bigger crawl.
+_HEAVY_DAST_MODULES = {
+    "Credential Stuffing Tester", "Dictionary Attack", "Rainbow Table Attack",
+    "Bot Detection Evaluator", "Distributed Attack Assessor", "Fairness Under Pressure",
+    "Web Scraping Assessor",
+}
+_QUICK_DAST_MODULES = [
+    "SQL Injection Scanner", "XSS Scanner", "SSTI Tester", "Command Injection Tester",
+    "SSRF Tester", "LFI Tester", "Open Redirect Checker", "CORS Misconfiguration Checker",
+    "JWT Tester", "Session Security Tester", "IDOR Tester", "API Data Exposure Tester",
+]
+_ALL_DAST_MODULES = [
+    "Automated Reconnaissance", "SQL Injection Scanner", "XSS Scanner", "SSTI Tester",
+    "Command Injection Tester", "NoSQL Injection Tester", "LDAP Injection Tester",
+    "XPath Injection Tester", "XXE Tester", "SSRF Tester", "LFI Tester", "File Upload Tester",
+    "Open Redirect Checker", "CORS Misconfiguration Checker", "HTTP Smuggling Tester",
+    "JWT Tester", "Session Security Tester", "Weak Randomness Tester", "IDOR Tester",
+    "Privilege Escalation Tester", "API Data Exposure Tester", "API Abuse Tester",
+    "Credential Stuffing Tester", "Dictionary Attack", "Rainbow Table Attack",
+    "Bot Detection Evaluator", "Distributed Attack Assessor", "Fairness Under Pressure",
+    "Web Scraping Assessor",
+]
+SCAN_DEPTHS = {
+    "quick": {
+        "label": "Quick",
+        "description": "The highest-impact checks (injection, SSRF, file access, auth and session flaws) on a small crawl. Minutes, not hours.",
+        "modules": _QUICK_DAST_MODULES,
+        "max_pages": 15,
+    },
+    "standard": {
+        "label": "Standard",
+        "description": "Every vulnerability check. Skips brute-force and bot/load simulations, which are slow and noisy on production.",
+        "modules": [m for m in _ALL_DAST_MODULES if m not in _HEAVY_DAST_MODULES],
+        "max_pages": 40,
+    },
+    "deep": {
+        "label": "Deep",
+        "description": "Everything, including credential brute force, bot detection and distributed-attack simulation, on a larger crawl.",
+        "modules": _ALL_DAST_MODULES,
+        "max_pages": 120,
+    },
+}
+
+
+@app.get("/api/scan/depths")
+def get_scan_depths(_=Depends(verify_api_key)):
+    return SCAN_DEPTHS
+
+
 class ScanStartRequest(BaseModel):
     target: str
     username: str = "testuser"
@@ -866,6 +963,12 @@ class ScanStartRequest(BaseModel):
     llm_validate: bool = False
     llm_provider: str = "anthropic"
     llm_model: str = ""
+    # From /api/scan/upload-api-spec. Web app pentests only.
+    openapi_spec_id: Optional[str] = None
+    # quick | standard | deep (see SCAN_DEPTHS). When set, it decides the
+    # module list and crawl size for a web app pentest; otherwise `modules`
+    # is used as given (CLI/API callers).
+    scan_depth: Optional[str] = None
 
 
 async def run_scan_task(req: ScanStartRequest, scan_id: str):
@@ -912,6 +1015,9 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
         # Suppressions are per workspace: one customer dismissing a finding
         # must not hide it from another customer scanning the same target.
         "workspace_id": target_state.workspace_id,
+        "openapi_spec": target_state.openapi_spec_path or "",
+        # Crawl size follows the chosen depth (Apex Collector's default is 40).
+        **({"max_pages": SCAN_DEPTHS[req.scan_depth]["max_pages"]} if req.scan_depth in SCAN_DEPTHS else {}),
         "llm_validate": req.llm_validate,
         "llm_provider": req.llm_provider,
         "llm_model": req.llm_model or None,
@@ -1394,6 +1500,18 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
     for sid in finished[:max(0, len(finished) - 200)]:
         del scans[sid]
 
+    if req.scan_depth is not None:
+        if req.scan_depth not in SCAN_DEPTHS:
+            raise HTTPException(status_code=400, detail=f"scan_depth must be one of: {', '.join(SCAN_DEPTHS)}.")
+        if req.scan_mode == "DAST" and not is_codebase_target:
+            req.modules = list(SCAN_DEPTHS[req.scan_depth]["modules"])
+
+    openapi_spec_path = None
+    if req.openapi_spec_id:
+        if is_codebase_target or req.scan_mode != "DAST":
+            raise HTTPException(status_code=400, detail="An API spec only applies to web app pentests.")
+        openapi_spec_path = _resolve_spec_path(req.openapi_spec_id, principal)
+
     scan_id = str(uuid.uuid4())
     scan_type = "SAST" if is_codebase_target else req.scan_mode
     # Charged last, after every check above, so a refused scan costs nothing.
@@ -1410,6 +1528,7 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
             db.close()
     scans[scan_id] = ScanState(scan_id=scan_id)
     scans[scan_id].credits_charged = credits_charged
+    scans[scan_id].openapi_spec_path = openapi_spec_path
     scans[scan_id].target = req.target
     scans[scan_id].intelligent_mode = req.intelligent_mode
     scans[scan_id].authorization = authorization

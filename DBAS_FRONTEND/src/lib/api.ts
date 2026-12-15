@@ -3,6 +3,8 @@ import type {
   SetupStatus,
   BillingOverview,
   CheckoutOrder,
+  ScanDepth,
+  ScanDepthId,
   DiscoveredAsset,
   DomainEntry,
   DomainVerificationMethod,
@@ -49,6 +51,24 @@ function describeDetail(detail: unknown): string {
       .join('; ')
   }
   return ''
+}
+
+/** multipart upload (no JSON Content-Type, so the browser sets the boundary). */
+async function uploadFile<T>(path: string, file: File): Promise<T> {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch(path, { method: 'POST', body: form, credentials: 'include' })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const body = await res.json()
+      detail = describeDetail(body.detail) || detail
+    } catch {
+      // not JSON
+    }
+    throw new ApiError(res.status, detail)
+  }
+  return res.json()
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -131,22 +151,13 @@ export const api = {
   // Multipart upload -- can't go through apiFetch, which always sets
   // Content-Type: application/json (the browser needs to set its own
   // multipart boundary for FormData).
-  uploadCodebase: async (file: File): Promise<{ path: string; filename: string }> => {
-    const form = new FormData()
-    form.append('file', file)
-    const res = await fetch('/api/scan/upload-codebase', { method: 'POST', body: form, credentials: 'include' })
-    if (!res.ok) {
-      let detail = res.statusText
-      try {
-        const body = await res.json()
-        detail = body.detail || detail
-      } catch {
-        // not JSON
-      }
-      throw new ApiError(res.status, detail)
-    }
-    return res.json()
-  },
+  uploadCodebase: (file: File) => uploadFile<{ path: string; filename: string }>('/api/scan/upload-codebase', file),
+
+  uploadApiSpec: (file: File) =>
+    uploadFile<{ spec_id: string; filename: string; title: string | null; endpoint_count: number }>(
+      '/api/scan/upload-api-spec',
+      file,
+    ),
 
   // May 404 if the scan's PoC/HTTP-evidence data isn't in the (in-memory,
   // per-server-session) live state anymore — e.g. after a backend restart.
@@ -158,6 +169,8 @@ export const api = {
   pocPdfUrl: (file?: string) => `/api/scan/report/poc/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
   remediationPdfUrl: (file?: string) =>
     `/api/scan/report/remediation/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
+
+  getScanDepths: () => apiFetch<Record<ScanDepthId, ScanDepth>>('/api/scan/depths'),
 
   // ── Billing (hosted mode) ───────────────────────────────────────────────
   getBilling: () => apiFetch<BillingOverview>('/api/billing'),
