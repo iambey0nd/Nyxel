@@ -174,6 +174,11 @@ export const api = {
   remediationPdfUrl: (file?: string) =>
     `/api/scan/report/remediation/pdf${file ? `?file=${encodeURIComponent(file)}` : ''}`,
 
+  getScanHeader: () => apiFetch<{ name: string; value: string }>('/api/workspace/scan-header'),
+
+  rotateScanHeader: () =>
+    apiFetch<{ name: string; value: string }>('/api/workspace/scan-header/rotate', { method: 'POST' }),
+
   getScanDepths: () => apiFetch<Record<ScanDepthId, ScanDepth>>('/api/scan/depths'),
 
   // ── Platform administration (hosted mode, operators only) ───────────────

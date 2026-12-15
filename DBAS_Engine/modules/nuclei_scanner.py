@@ -68,7 +68,8 @@ class NucleiScannerModule(BaseModule):
             "-exclude-tags", EXCLUDED_TAGS,
             "-rate-limit", str(self.rate_limit),
             "-timeout", "10", "-retries", "1",
-        ]
+        ] + [arg for name, value in (self.config.get("extra_headers") or {}).items()
+             for arg in ("-H", f"{name}: {value}")]
 
     def _register_finding_type(self, name, info, severity):
         """Teaches the report what this template's finding is (CVSS, CWE,

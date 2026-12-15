@@ -68,6 +68,7 @@ def init_db():
 
         conn.execute(text("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ"))
         conn.execute(text("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended_reason VARCHAR"))
+        conn.execute(text("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS scan_header_secret VARCHAR"))
 
         # Domains used to be globally unique by hostname; ownership is now
         # proven per workspace.

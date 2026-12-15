@@ -56,6 +56,9 @@ class Workspace(Base):
     # Set by a platform admin; members can't sign in or scan while set.
     suspended_at = Column(DateTime(timezone=True), nullable=True)
     suspended_reason = Column(String, nullable=True)
+    # Value of the X-Nyxel-Scan header this workspace's scans send to their
+    # own targets, so a CDN/WAF rule can let them past bot protection.
+    scan_header_secret = Column(EncryptedString, nullable=True)
 
     def to_public_dict(self) -> dict:
         return {

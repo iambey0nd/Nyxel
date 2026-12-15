@@ -404,6 +404,11 @@ class VulnHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, f"<html><body>You requested: {page}</body></html>")
             return
 
+        if path == "/echo-headers":
+            self._send(200, _json.dumps({k.lower(): v for k, v in self.headers.items()}),
+                       headers={"Content-Type": "application/json"})
+            return
+
         if path == "/ssti":
             name = qs.get("name", ["guest"])[0]
             self._send(200, f"<html><body>Hello {_fake_template_render(name)}!</body></html>")

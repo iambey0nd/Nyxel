@@ -16,6 +16,7 @@ from .db import get_db
 from .models import User, Domain
 from .dependencies import get_current_user, require_role
 from ..domain_verification import generate_token, normalize_hostname, is_public_hostname, run_check
+from .workspaces import SCAN_HEADER_NAME, scan_header_secret
 from datetime import datetime, timezone
 
 router = APIRouter()
@@ -93,3 +94,16 @@ def delete_domain(domain_id: str, user: User = Depends(require_role("admin")), d
     db.delete(domain)
     db.commit()
     return {"message": "Domain removed."}
+
+
+@router.get("/api/workspace/scan-header")
+def get_scan_header(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The header this workspace's scans send to their targets. Customers
+    add a firewall rule trusting it so bot protection lets scans through."""
+    return {"name": SCAN_HEADER_NAME, "value": scan_header_secret(db, user.workspace_id)}
+
+
+@router.post("/api/workspace/scan-header/rotate")
+def rotate_scan_header(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    """New value; the old one stops being sent (update the firewall rule)."""
+    return {"name": SCAN_HEADER_NAME, "value": scan_header_secret(db, user.workspace_id, rotate=True)}

@@ -5,7 +5,8 @@ import { ChevronDown, ExternalLink, FileCode2, Globe, KeyRound, Layers, ShieldAl
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
-import { Input } from '../components/ui/Input'
+import { Input, Textarea } from '../components/ui/Input'
+import { Checkbox } from '../components/ui/Misc'
 import { AuthorizationCard, type AuthMode } from '../components/scan/AuthorizationCard'
 import { AIValidationToggle, resolvePreferredProvider } from '../components/scan/AIValidationToggle'
 import { cn, hostnameOf, isPublicHostname } from '../lib/utils'
@@ -41,6 +42,16 @@ export function NewScanPage() {
   const [jwtToken, setJwtToken] = useState('')
   const [jwtCookieName, setJwtCookieName] = useState('')
   const [ssrfCallbackUrl, setSsrfCallbackUrl] = useState('')
+  const [useScanHeader, setUseScanHeader] = useState(true)
+  const [customHeaders, setCustomHeaders] = useState('')
+  // "Name: value" per line -> { Name: value }; the server validates names/values.
+  const parsedHeaders = Object.fromEntries(
+    customHeaders
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.includes(':'))
+      .map((line) => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]),
+  )
   const [depth, setDepth] = useState<ScanDepthId>('standard')
   const { data: depths } = useQuery({ queryKey: ['scan-depths'], queryFn: api.getScanDepths, staleTime: Infinity })
   // Until the presets load, fall back to the full list rather than an empty one.
@@ -91,6 +102,8 @@ export function NewScanPage() {
       llm_validate: llmValidate,
       llm_provider: resolvePreferredProvider(llmStatus),
       openapi_spec_id: apiSpec?.spec_id,
+      use_scan_header: useScanHeader,
+      extra_headers: parsedHeaders,
     })
   }
 
@@ -340,6 +353,23 @@ export function NewScanPage() {
                 className="sm:col-span-2"
                 value={ssrfCallbackUrl}
                 onChange={(e) => setSsrfCallbackUrl(e.target.value)}
+              />
+              <div className="sm:col-span-2">
+                <Checkbox
+                  checked={useScanHeader}
+                  onChange={setUseScanHeader}
+                  label="Send the scanner allowlist header"
+                  description="Lets the scan past bot protection that has a rule trusting it. Set it up on the Domains page."
+                />
+              </div>
+              <Textarea
+                label="Custom headers"
+                hint="one per line, Name: value (max 5)"
+                className="sm:col-span-2"
+                rows={2}
+                placeholder="x-vercel-protection-bypass: your-bypass-secret"
+                value={customHeaders}
+                onChange={(e) => setCustomHeaders(e.target.value)}
               />
             </CardBody>
           )}

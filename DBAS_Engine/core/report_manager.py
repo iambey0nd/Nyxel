@@ -1266,7 +1266,11 @@ class ReportManager:
             + ("The assessment analysed the submitted source code and its dependencies."
                if metadata.get("codebase_filename") or str(target).startswith(("/", "uploads"))
                else "The assessment sent live test traffic to the running application and the pages "
-                    "and endpoints discovered from it."),
+                    "and endpoints discovered from it.")
+            + (" Requests to the target carried the scanner allowlist header, so where the target's "
+               "firewall trusts it, bot-protection and rate-limit results describe the application "
+               "itself rather than the edge protection in front of it."
+               if metadata.get("scan_header_used") else ""),
             style_body
         ))
 

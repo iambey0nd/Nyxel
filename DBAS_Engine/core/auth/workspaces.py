@@ -49,6 +49,22 @@ def create_workspace(db: Session, name: str) -> Workspace:
     return ws
 
 
+# ── Scanner allowlist header ───────────────────────────────────────────────
+
+SCAN_HEADER_NAME = "X-Nyxel-Scan"
+
+
+def scan_header_secret(db: Session, workspace_id: str, rotate: bool = False) -> str:
+    """The workspace's scanner-header value, created on first use."""
+    ws = db.get(Workspace, workspace_id)
+    if ws is None:
+        raise ValueError("unknown workspace")
+    if rotate or not ws.scan_header_secret:
+        ws.scan_header_secret = "nyx_" + secrets.token_urlsafe(24)
+        db.commit()
+    return ws.scan_header_secret
+
+
 # ── One-time email tokens ──────────────────────────────────────────────────
 
 def _hash_token(token: str) -> str:

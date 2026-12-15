@@ -198,6 +198,24 @@ Scans still run inside the API server process. One server handles
 `DBAS_MAX_SCANS` at a time; to scale beyond one machine, the next step is
 moving the runner into separate worker processes fed by this table.
 
+## Scanner allowlist header (getting past bot protection)
+
+CDN bot protection (Vercel, Cloudflare and similar) refuses non-browser
+clients, so a scan behind it tests almost nothing. Each workspace has a
+secret `X-Nyxel-Scan` header (Domains page, with Vercel and Cloudflare
+setup steps) that every web scan sends to its own target. The customer
+adds one firewall rule trusting it. The header is only sent to the
+target's host and subdomains, and is dropped on redirects to other hosts
+(`core/scan_headers.py`). Admins can rotate it.
+
+Limits from the providers' docs: a Vercel Bypass rule skips the bot
+protection ruleset but not Attack Challenge Mode or DDoS mitigations;
+Cloudflare's Skip action works for Super Bot Fight Mode, but the free
+plan's Bot Fight Mode can't be skipped by any rule.
+
+The New Scan page also takes up to 5 custom headers, for example Vercel's
+`x-vercel-protection-bypass` for a protected preview deployment.
+
 ## Optional scanner tools
 
 - **nuclei** (the "Nuclei Scanner" module, in Standard and Deep scans):

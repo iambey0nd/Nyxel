@@ -227,6 +227,106 @@ export function DomainsPage() {
           )}
         </CardBody>
       </Card>
+
+      <ScanHeaderCard />
     </AppShell>
+  )
+}
+
+/** The X-Nyxel-Scan header: how a customer lets scans past their CDN's bot
+ * protection without turning the protection off. */
+function ScanHeaderCard() {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const { data: header } = useQuery({ queryKey: ['scan-header'], queryFn: api.getScanHeader })
+  const rotate = useMutation({
+    mutationFn: api.rotateScanHeader,
+    onSuccess: (h) => queryClient.setQueryData(['scan-header'], h),
+  })
+  const [open, setOpen] = useState<'vercel' | 'cloudflare' | null>(null)
+
+  return (
+    <Card className="mb-10">
+      <CardHeader
+        title="Scanner allowlist header"
+        subtitle="Let scans through bot protection (Vercel, Cloudflare) without switching it off"
+        action={<ShieldCheck className="size-4 text-text-muted" />}
+      />
+      <CardBody className="space-y-4">
+        <p className="text-sm text-text-secondary">
+          Bot protection blocks automated scanners, so a scan behind it tests almost nothing. Every web scan from this
+          workspace sends the header below to your own domain (never to other sites). Add a firewall rule that trusts it.
+        </p>
+        {header ? (
+          <CodeBlock label="request header" code={`${header.name}: ${header.value}`} />
+        ) : (
+          <Spinner />
+        )}
+        <p className="text-xs text-text-muted">
+          Treat the value like a password: anyone who has it can get past the rule. Rotate it if it leaks, then update
+          the rule.
+          {user?.role === 'admin' && (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="font-medium text-accent hover:underline disabled:opacity-50"
+                disabled={rotate.isPending}
+                onClick={() => {
+                  if (window.confirm('Generate a new value? Scans stop sending the old one, so update your firewall rule.'))
+                    rotate.mutate()
+                }}
+              >
+                Rotate value
+              </button>
+            </>
+          )}
+        </p>
+
+        {(['vercel', 'cloudflare'] as const).map((p) => (
+          <div key={p} className="overflow-hidden rounded-lg border border-border">
+            <button
+              type="button"
+              onClick={() => setOpen(open === p ? null : p)}
+              className="flex w-full items-center justify-between px-3 py-2.5 text-left text-sm font-medium text-text hover:bg-surface-alt"
+              aria-expanded={open === p}
+            >
+              {p === 'vercel' ? 'Set it up on Vercel' : 'Set it up on Cloudflare'}
+              <ChevronDown className={cn('size-4 text-text-muted transition-transform', open === p && 'rotate-180')} />
+            </button>
+            {open === p && p === 'vercel' && (
+              <ol className="list-decimal space-y-1.5 border-t border-border px-8 py-3 text-xs leading-relaxed text-text-secondary">
+                <li>Open your project in Vercel, then Firewall, then Configure, and add a custom rule.</li>
+                <li>
+                  If <strong>Request Header</strong> <code>{header?.name ?? 'X-Nyxel-Scan'}</code> <strong>equals</strong> the
+                  value above, then <strong>Bypass</strong>. Save and publish.
+                </li>
+                <li>
+                  Bypass rules let matching traffic skip Vercel’s bot protection ruleset. They don’t lift Attack Challenge
+                  Mode or system-level DDoS mitigations, so leave Attack Challenge Mode off while you scan.
+                </li>
+                <li>
+                  Scanning a protected preview deployment? Add Vercel’s <code>x-vercel-protection-bypass</code> header under
+                  Advanced options on the New Scan page.
+                </li>
+              </ol>
+            )}
+            {open === p && p === 'cloudflare' && (
+              <ol className="list-decimal space-y-1.5 border-t border-border px-8 py-3 text-xs leading-relaxed text-text-secondary">
+                <li>In your zone, go to Security, then WAF, then Custom rules, and create a rule.</li>
+                <li>
+                  Match when header <code>{header?.name ?? 'X-Nyxel-Scan'}</code> equals the value above. Choose the{' '}
+                  <strong>Skip</strong> action and select Super Bot Fight Mode (and any managed rules that block the scan).
+                </li>
+                <li>
+                  The free plan’s Bot Fight Mode can’t be skipped by any rule. Turn it off while you scan, or allow the
+                  scanner’s IP address with an IP Access rule.
+                </li>
+              </ol>
+            )}
+          </div>
+        ))}
+      </CardBody>
+    </Card>
   )
 }

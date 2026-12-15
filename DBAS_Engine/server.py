@@ -1170,6 +1170,40 @@ def get_scan_depths(_=Depends(verify_api_key)):
     return SCAN_DEPTHS
 
 
+_HEADER_NAME_RE = __import__("re").compile(r"^[A-Za-z0-9-]{1,64}$")
+_RESERVED_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "cookie", "authorization"}
+
+
+def _validate_extra_headers(headers: Dict[str, str]) -> None:
+    """Custom scan headers: a handful, plain names, single-line values.
+    Cookies and auth go through their own fields (session cookie, JWT)."""
+    if len(headers) > 5:
+        raise HTTPException(status_code=400, detail="At most 5 custom headers.")
+    for name, value in headers.items():
+        if not _HEADER_NAME_RE.match(name or ""):
+            raise HTTPException(status_code=400, detail=f"Invalid header name: {name!r}.")
+        if name.lower() in _RESERVED_HEADERS:
+            raise HTTPException(status_code=400, detail=f"{name} can't be set as a custom header.")
+        if not isinstance(value, str) or len(value) > 512 or "\r" in value or "\n" in value:
+            raise HTTPException(status_code=400, detail=f"Invalid value for header {name}.")
+
+
+def _scan_headers_for(req: "ScanStartRequest", workspace_id: Optional[str]) -> Dict[str, str]:
+    """Headers a web/network scan sends to its target."""
+    headers = dict(req.extra_headers or {})
+    if req.use_scan_header and workspace_id:
+        from core.auth.db import SessionLocal
+        from core.auth.workspaces import SCAN_HEADER_NAME, scan_header_secret
+        db = SessionLocal()
+        try:
+            headers.setdefault(SCAN_HEADER_NAME, scan_header_secret(db, workspace_id))
+        except Exception as e:
+            print(f"[!] Could not load the scanner header: {e}")
+        finally:
+            db.close()
+    return headers
+
+
 class ScanStartRequest(BaseModel):
     target: str
     username: str = "testuser"
@@ -1217,6 +1251,12 @@ class ScanStartRequest(BaseModel):
     llm_model: str = ""
     # From /api/scan/upload-api-spec. Web app pentests only.
     openapi_spec_id: Optional[str] = None
+    # Send this workspace's X-Nyxel-Scan header (see the Domains page) to
+    # the target, so a CDN/WAF rule can let the scan past bot protection.
+    use_scan_header: bool = True
+    # Extra headers for every request to the target, e.g. Vercel's
+    # x-vercel-protection-bypass for a protected preview deployment.
+    extra_headers: Dict[str, str] = {}
     # quick | standard | deep (see SCAN_DEPTHS). When set, it decides the
     # module list and crawl size for a web app pentest; otherwise `modules`
     # is used as given (CLI/API callers).
@@ -1237,7 +1277,22 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
     target_state.findings = []
     target_state.start_time = time.time()
     target_state.codebase_filename = req.codebase_filename
+    is_network_target = not (req.scan_mode in ("SAST", "CONTAINER") or os.path.isdir(req.target))
+    extra_headers = (await asyncio.to_thread(_scan_headers_for, req, target_state.workspace_id)
+                     if is_network_target else {})
+    from core import scan_headers
+    headers_token = scan_headers.activate(req.target, extra_headers)
+    try:
+        await _run_scan_body(req, scan_id, target_state, extra_headers)
+    finally:
+        scan_headers.deactivate(headers_token)
+
+
+async def _run_scan_body(req: "ScanStartRequest", scan_id: str, target_state: "ScanState",
+                         extra_headers: Dict[str, str]):
     config = {
+        "extra_headers": extra_headers,
+        "scan_header_used": bool(extra_headers),
         "username": req.username,
         "password": req.password,
         "protected_url": req.protected_url,
@@ -1620,6 +1675,8 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
     # direct API call from bypassing that and still running one.
     if req.scan_mode == "CONTAINER":
         raise HTTPException(status_code=423, detail="Container scanning is temporarily locked pending review.")
+
+    _validate_extra_headers(req.extra_headers)
 
     # Scans beyond the running capacity wait in a queue (see _dispatch);
     # these limits only bound how much can pile up.

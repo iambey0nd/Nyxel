@@ -6,6 +6,28 @@ from playwright.async_api import async_playwright
 from playwright_stealth import Stealth
 
 
+async def _apply_scan_headers(context):
+    """Adds the scan's headers (e.g. the X-Nyxel-Scan allowlist header) to
+    the browser's requests to the target host only -- never to third-party
+    assets the page loads. See core/scan_headers.py."""
+    try:
+        from core import scan_headers
+    except ImportError:
+        return
+    rule = scan_headers.current()
+    if not rule:
+        return
+
+    async def add_headers(route):
+        extra = scan_headers.route_headers(rule, route.request.url)
+        if extra:
+            await route.continue_(headers={**route.request.headers, **extra})
+        else:
+            await route.continue_()
+
+    await context.route("**/*", add_headers)
+
+
 class BrowserDriver:
     """
     Persistent Playwright browser driver.
@@ -159,6 +181,7 @@ class BrowserDriver:
             user_agent=effective_ua,
             viewport={"width": 1920, "height": 1080},
         )
+        await _apply_scan_headers(context)
 
         # Fix 1: inject session cookies into context if provided
         if self._cookies:
@@ -284,6 +307,7 @@ class BrowserDriver:
             user_agent=self.user_agent,
             viewport={"width": 1920, "height": 1080},
         )
+        await _apply_scan_headers(context)
         page = await context.new_page()
         
         stealth_plugin = Stealth()

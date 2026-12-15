@@ -41,6 +41,9 @@ export interface ScanStartRequest {
   /** From api.uploadApiSpec; web app pentests only. */
   openapi_spec_id?: string
   scan_depth?: ScanDepthId
+  /** Send the workspace's X-Nyxel-Scan allowlist header (default true). */
+  use_scan_header?: boolean
+  extra_headers?: Record<string, string>
 }
 
 export type ScanDepthId = 'quick' | 'standard' | 'deep'

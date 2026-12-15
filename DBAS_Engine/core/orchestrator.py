@@ -352,8 +352,9 @@ class NyxelEngine:
             notes.append(
                 f"The target refused {blocked} of {total} test requests ({blocked * 100 // total}%) with "
                 "403/429/503 responses, typically a WAF, CDN or bot-protection layer (e.g. Vercel, "
-                "Cloudflare) blocking the scanner. Vulnerabilities behind it were likely not reached; "
-                "allowlist the scanner or test a deployment without bot protection.")
+                "Cloudflare) blocking the scanner. Vulnerabilities behind it were likely not reached. "
+                "Add a firewall rule that trusts the scanner allowlist header (Domains page in "
+                "Nyxel), or test a deployment without bot protection.")
         return notes
 
     async def execute(self):
@@ -751,6 +752,7 @@ class NyxelEngine:
             "custom_theme":          self.config.get("theme", "dark"),
             "scan_caveats":          scan_caveats,
             "coverage":              coverage,
+            "scan_header_used":      bool(self.config.get("scan_header_used")),
             # Share of test requests the target refused (403/429/503).
             "blocked_ratio":         (sum(c.get("blocked_count", 0) for c in coverage.values())
                                       / max(1, sum(c.get("request_count", 0) for c in coverage.values()))),

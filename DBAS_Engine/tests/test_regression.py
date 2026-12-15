@@ -1620,6 +1620,15 @@ class TestWorkspaceIsolation(unittest.TestCase):
         finally:
             shutil.rmtree(os.path.join(self.server.UPLOADS_DIR, spec_id), ignore_errors=True)
 
+    def test_scan_header_is_per_workspace_and_rotates(self):
+        a, b = self._client_for(self.user_a), self._client_for(self.user_b)
+        ha, hb = a.get("/api/workspace/scan-header").json(), b.get("/api/workspace/scan-header").json()
+        self.assertEqual(ha["name"], "X-Nyxel-Scan")
+        self.assertNotEqual(ha["value"], hb["value"])
+        self.assertEqual(a.get("/api/workspace/scan-header").json()["value"], ha["value"])  # stable
+        rotated = a.post("/api/workspace/scan-header/rotate").json()["value"]
+        self.assertNotEqual(rotated, ha["value"])
+
     def test_suppressions_are_private_to_the_workspace(self):
         self._add_record(self.ws_a.id, f"iso-supp-{self.tag}", "")
         b = self._client_for(self.user_b)
@@ -1926,6 +1935,56 @@ class TestScanCoverageCaveats(unittest.TestCase):
     def test_xpath_display_name(self):
         from core.orchestrator import _class_to_display_name
         self.assertEqual(_class_to_display_name("XPathInjectionTesterModule"), "XPath Injection Tester")
+
+
+class TestScanHeaders(unittest.TestCase):
+    """The scanner allowlist header: sent on every request to the target
+    (from any module thread), never to another host, and stripped when a
+    redirect leaves the target."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv, cls.base = start_vuln_app()
+        cls.port = cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def test_only_target_host_gets_the_header(self):
+        import contextvars, threading, requests as rq
+        from core import scan_headers
+        token = scan_headers.activate(self.base, {"X-Nyxel-Scan": "secret-1"})
+        try:
+            r = rq.get(f"{self.base}/echo-headers", timeout=5)
+            self.assertEqual(r.json().get("x-nyxel-scan"), "secret-1")
+
+            # Another host (same server, different hostname) never gets it.
+            other = f"http://localhost:{self.port}/echo-headers"
+            self.assertNotIn("x-nyxel-scan", rq.get(other, timeout=5).json())
+
+            # A redirect off the target drops it.
+            hop = rq.get(f"{self.base}/redirect?url={other}", timeout=5)
+            self.assertNotIn("x-nyxel-scan", hop.json())
+
+            # Module threads get it via the copied context, as the orchestrator runs them.
+            seen = {}
+            ctx = contextvars.copy_context()
+            t = threading.Thread(target=lambda: ctx.run(
+                lambda: seen.update(rq.get(f"{self.base}/echo-headers", timeout=5).json())))
+            t.start(); t.join()
+            self.assertEqual(seen.get("x-nyxel-scan"), "secret-1")
+        finally:
+            scan_headers.deactivate(token)
+        self.assertNotIn("x-nyxel-scan", rq.get(f"{self.base}/echo-headers", timeout=5).json())
+
+    def test_custom_header_validation(self):
+        import server
+        for bad in ({"Bad Name": "x"}, {"Host": "evil"}, {"X-Ok": "a\r\nInjected: 1"},
+                    {f"X-H{i}": "v" for i in range(6)}):
+            with self.assertRaises(server.HTTPException):
+                server._validate_extra_headers(bad)
+        server._validate_extra_headers({"x-vercel-protection-bypass": "abc123"})
 
 
 class TestAIReviewVerdicts(unittest.TestCase):
@@ -2342,6 +2401,27 @@ class TestDeploymentHardening(unittest.TestCase):
         self.assertNotIn("Dictionary Attack", self.server.SCAN_DEPTHS["standard"]["modules"])
         self.assertIn("Dictionary Attack", self.server.SCAN_DEPTHS["deep"]["modules"])
         self.server.scans.pop(r.json()["scan_id"], None)
+
+    def test_scan_run_sends_the_allowlist_header_only_while_running(self):
+        import asyncio as _asyncio
+        from core import scan_headers
+        seen = {}
+
+        async def body(req, scan_id, state, extra):
+            seen["during"] = scan_headers.headers_for("https://shop.example.com/cart")
+            seen["config_headers"] = extra
+        st = self.server.ScanState("hdr-test")
+        st.workspace_id = self.ws_id
+        self.server.scans["hdr-test"] = st
+        req = self.server.ScanStartRequest(target="https://shop.example.com/", extra_headers={"x-vercel-protection-bypass": "b1"})
+        try:
+            with mock.patch.object(self.server, "_run_scan_body", body):
+                _asyncio.run(self.server.run_scan_task(req, "hdr-test"))
+        finally:
+            self.server.scans.pop("hdr-test", None)
+        self.assertTrue(seen["during"]["X-Nyxel-Scan"].startswith("nyx_"))
+        self.assertEqual(seen["during"]["x-vercel-protection-bypass"], "b1")
+        self.assertEqual(scan_headers.headers_for("https://shop.example.com/cart"), {})
 
     def test_network_target_cannot_inject_nmap_options(self):
         r = self._start(target="--script=/tmp/x.nse", scan_mode="NETWORK", confirm_authorized="t")
