@@ -203,6 +203,49 @@ CVSS_DATABASE = {
         "cwe": "CWE-78",
         "description": "Time-based blind OS command injection detected"
     },
+    "Server_Side_Template_Injection": {
+        "score": 9.8,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cwe": "CWE-1336",
+        "description": "User input is evaluated by a server-side template engine -- in most engines "
+                       "this leads directly to remote code execution"
+    },
+    "XXE_File_Read": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:H",
+        "cwe": "CWE-611",
+        "description": "XML external entity read a server file and returned its content"
+    },
+    "XXE_External_Entity": {
+        "score": 7.5,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "cwe": "CWE-611",
+        "description": "XML parser resolves external entities (shown by its load error)"
+    },
+    "XML_Entity_Expansion": {
+        "score": 5.3,
+        "severity": "Medium",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+        "cwe": "CWE-776",
+        "description": "XML parser processes DTD entities, allowing entity-expansion denial of service"
+    },
+    "NoSQL_Injection": {
+        "score": 9.1,
+        "severity": "Critical",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "cwe": "CWE-943",
+        "description": "Query operators from user input reach the database (database error disclosed)"
+    },
+    "NoSQL_Injection_Boolean": {
+        "score": 8.2,
+        "severity": "High",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+        "cwe": "CWE-943",
+        "description": "Query operators from user input change query results (e.g. login bypass with $ne)"
+    },
     "LDAP_Injection": {
         "score": 9.1,
         "severity": "Critical",

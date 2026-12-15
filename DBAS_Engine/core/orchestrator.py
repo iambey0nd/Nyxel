@@ -36,6 +36,8 @@ def _class_to_display_name(class_name: str) -> str:
     # mis-split back together (the space it left before the next word,
     # e.g. "Scanner", is correct and stays).
     name = name.replace('SQ Li', 'SQLi')
+    # Same kind of mis-split: "NoSQLInjection" -> "No SQL Injection".
+    name = name.replace('No SQL', 'NoSQL')
     return name.strip()
 
 
@@ -53,6 +55,7 @@ _MODULE_TAGS: Dict[str, List[str]] = {
     "needs_injectable_inputs": [
         "SQLiScanner", "XSSScanner", "CommandInjectionTester",
         "LDAPInjectionTester", "XPathInjectionTester",
+        "SSTITester", "NoSQLInjectionTester",
     ],
     # Requires parameterised API endpoints or numeric IDs in URLs
     "needs_api_endpoints": [

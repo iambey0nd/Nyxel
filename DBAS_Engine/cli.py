@@ -17,7 +17,7 @@ Examples:
     )
     
     parser.add_argument("--target", default="", help="Target URL or local directory codebase path. Not required for maintenance flags that don't touch a target (--sast-update, --verify-audit-log).")
-    parser.add_argument("--modules", default="all", help="Comma-separated list of modules (apex,bot_eval,api_abuse,fairness,session,cred_stuff,dict_attack,rainbow,sqli,xss,idor,open_redirect,cors,ssrf,lfi,jwt,cmdi,ldapi,xpathi,weakrand,file_upload,smuggling,distributed,code_scan) or 'all'")
+    parser.add_argument("--modules", default="all", help="Comma-separated list of modules (apex,bot_eval,api_abuse,fairness,session,cred_stuff,dict_attack,rainbow,sqli,xss,idor,open_redirect,cors,ssrf,lfi,jwt,cmdi,ldapi,xpathi,ssti,xxe,nosqli,weakrand,file_upload,smuggling,distributed,code_scan) or 'all'")
     parser.add_argument("--username", default="testuser", help="Test username for auth/fairness modules")
     parser.add_argument("--password", default="testpass", help="Test password for auth/fairness modules")
     parser.add_argument("--protected-url", default="", help="Protected URL post-auth for token check")
@@ -399,6 +399,18 @@ Examples:
     if "all" in mods or "xpathi" in mods:
         from modules.xpath_injection_tester import XPathInjectionTesterModule
         engine.register_module(XPathInjectionTesterModule(args.target, config))
+
+    if "all" in mods or "ssti" in mods:
+        from modules.ssti_tester import SSTITesterModule
+        engine.register_module(SSTITesterModule(args.target, config))
+
+    if "all" in mods or "xxe" in mods:
+        from modules.xxe_tester import XXETesterModule
+        engine.register_module(XXETesterModule(args.target, config))
+
+    if "all" in mods or "nosqli" in mods:
+        from modules.nosql_injection_tester import NoSQLInjectionTesterModule
+        engine.register_module(NoSQLInjectionTesterModule(args.target, config))
 
     if "all" in mods or "weakrand" in mods:
         from modules.weak_randomness_tester import WeakRandomnessTesterModule

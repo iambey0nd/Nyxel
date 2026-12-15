@@ -65,6 +65,19 @@ Endpoints:
                                    with no login form and a URL that doesn't look like
                                    one -- session_auditor.py must still flag it
                                    (regression target: the cookie-hygiene-sweep fix)
+  GET  /ssti?name=            -> evaluates {{ a*b }} like a Jinja2 template would;
+                                   /ssti_safe?name= reflects input only
+                                   (regression target: ssti_tester.py)
+  POST /xml, /xml_safe        -> /xml expands DTD entities and resolves a
+                                   file:///etc/passwd external entity (simulated,
+                                   no real file read); /xml_safe echoes the raw body
+                                   (regression target: xxe_tester.py)
+  POST /xml_internal          -> expands internal entities only (no external)
+  GET  /nosql?user=           -> MongoDB-style operator handling of user[$op];
+                                   /nosql_safe?user= reflects input only
+  GET/POST /nosql/login       -> login form; the POST accepts a JSON body with
+                                   {"$ne": ...} operators (login bypass)
+                                   (regression target: nosql_injection_tester.py)
 """
 import threading
 import http.server
@@ -79,6 +92,34 @@ import json as _json
 from urllib.parse import urlparse, parse_qs
 
 _CMDI_COUNTER_LOCK = threading.Lock()
+_NOSQL_USERS = ["alice", "bob", "admin"]
+
+
+def _fake_template_render(value):
+    """Evaluates {{ a*b }} and {{7*'7'}} the way Jinja2 would; nothing else."""
+    def repl(m):
+        left, right = m.group(1).strip(), m.group(2).strip()
+        if right.startswith("'") and right.endswith("'"):
+            return right.strip("'") * int(left)
+        return str(int(left) * int(right))
+    return _re.sub(r"\{\{\s*(\d+)\s*\*\s*('?\d+'?)\s*\}\}", repl, value)
+
+
+def _nosql_query(qs):
+    """users matching ?user=..., ?user[$ne]=..., ?user[$eq]=...; raises
+    ValueError for an unknown operator, like MongoDB."""
+    for key, values in qs.items():
+        m = _re.fullmatch(r"user\[\$(\w+)\]", key)
+        if not m:
+            continue
+        op, val = m.group(1), values[0]
+        if op == "ne":
+            return [u for u in _NOSQL_USERS if u != val]
+        if op == "eq":
+            return [u for u in _NOSQL_USERS if u == val]
+        raise ValueError(f"unknown operator: ${op}")
+    user = qs.get("user", [""])[0]
+    return [u for u in _NOSQL_USERS if u == user]
 _WEAKRAND_SEQ_COUNTER = itertools.count(1000)
 _LDAP_USERS = {"alice", "bob", "admin"}
 _XML_USERS = {"alice", "bob", "admin"}
@@ -363,6 +404,36 @@ class VulnHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, f"<html><body>You requested: {page}</body></html>")
             return
 
+        if path == "/ssti":
+            name = qs.get("name", ["guest"])[0]
+            self._send(200, f"<html><body>Hello {_fake_template_render(name)}!</body></html>")
+            return
+
+        if path == "/ssti_safe":
+            name = qs.get("name", ["guest"])[0]
+            self._send(200, f"<html><body>Hello {name}!</body></html>")
+            return
+
+        if path == "/nosql":
+            try:
+                found = _nosql_query(qs)
+            except ValueError as e:
+                self._send(500, f"<html><body>MongoServerError: {e}</body></html>")
+                return
+            self._send(200, f"<html><body>{len(found)} user(s): {', '.join(found)}</body></html>")
+            return
+
+        if path == "/nosql_safe":
+            user = qs.get("user", [""])[0]
+            self._send(200, f"<html><body>You searched for: {user}</body></html>")
+            return
+
+        if path == "/nosql/login":
+            self._send(200, '<html><body><form method="POST" action="/nosql/login">'
+                            '<input name="username"><input type="password" name="password">'
+                            '<input type="submit"></form></body></html>')
+            return
+
         if path == "/weakcookie":
             self._send(200, "<html><body>Dashboard (no local login page)</body></html>",
                        headers={"Set-Cookie": "session_id=abc123; Path=/"})
@@ -390,6 +461,49 @@ class VulnHandler(http.server.BaseHTTPRequestHandler):
                 # redirect was treated as SUCCESS, even a bounce straight
                 # back to a login/error page.
                 self._send(302, "", headers={"Location": "/login?error=1"})
+            return
+
+        if parsed.path in ("/xml", "/xml_internal"):
+            entities = dict(_re.findall(r'<!ENTITY\s+(\w+)\s+"([^"]*)"\s*>', raw_body))
+            external = dict(_re.findall(r'<!ENTITY\s+(\w+)\s+SYSTEM\s+"([^"]*)"\s*>', raw_body))
+            m = _re.search(r"<probe>(.*?)</probe>", raw_body, _re.S)
+            if m is None:
+                self._send(400, "<result>malformed</result>")
+                return
+            content = m.group(1)
+            for name, value in entities.items():
+                content = content.replace(f"&{name};", value)
+            for name, uri in external.items():
+                if parsed.path == "/xml" and uri == "file:///etc/passwd":
+                    content = content.replace(f"&{name};", "root:x:0:0:root:/root:/bin/bash")
+                else:
+                    content = content.replace(f"&{name};", "")
+            self._send(200, f"<result>{content}</result>", headers={"Content-Type": "application/xml"})
+            return
+
+        if parsed.path == "/xml_safe":
+            self._send(200, f"<result>received: {raw_body}</result>", headers={"Content-Type": "application/xml"})
+            return
+
+        if parsed.path == "/nosql/login":
+            try:
+                body = _json.loads(raw_body)
+            except Exception:
+                body = {k: v[0] for k, v in form.items()}
+
+            def matches(field_value, actual):
+                if isinstance(field_value, dict):
+                    if "$ne" in field_value:
+                        return actual != field_value["$ne"]
+                    if "$eq" in field_value:
+                        return actual == field_value["$eq"]
+                    return False
+                return actual == field_value
+            ok = matches(body.get("username"), "admin") and matches(body.get("password"), "s3cret")
+            if ok:
+                self._send(200, "<html><body>Welcome back, admin. Your account dashboard.</body></html>")
+            else:
+                self._send(401, "<html><body>Invalid credentials.</body></html>")
             return
 
         if parsed.path == "/dict/login":

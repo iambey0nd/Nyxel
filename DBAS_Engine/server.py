@@ -975,6 +975,9 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
             from modules.cmdi_tester import CommandInjectionTesterModule
             from modules.ldap_injection_tester import LDAPInjectionTesterModule
             from modules.xpath_injection_tester import XPathInjectionTesterModule
+            from modules.ssti_tester import SSTITesterModule
+            from modules.xxe_tester import XXETesterModule
+            from modules.nosql_injection_tester import NoSQLInjectionTesterModule
             from modules.weak_randomness_tester import WeakRandomnessTesterModule
             from modules.file_upload_tester import FileUploadTesterModule
             from modules.smuggling_tester import SmugglingTesterModule
@@ -1011,6 +1014,9 @@ async def run_scan_task(req: ScanStartRequest, scan_id: str):
                 "Command Injection Tester": CommandInjectionTesterModule,
                 "LDAP Injection Tester": LDAPInjectionTesterModule,
                 "XPath Injection Tester": XPathInjectionTesterModule,
+                "SSTI Tester": SSTITesterModule,
+                "XXE Tester": XXETesterModule,
+                "NoSQL Injection Tester": NoSQLInjectionTesterModule,
                 "Weak Randomness Tester": WeakRandomnessTesterModule,
                 "File Upload Tester": FileUploadTesterModule,
                 "HTTP Smuggling Tester": SmugglingTesterModule,

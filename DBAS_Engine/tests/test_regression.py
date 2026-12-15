@@ -48,6 +48,9 @@ from modules.bot_evaluator_wrapper import BotEvaluatorModule
 from modules.dictionary_attack_wrapper import DictionaryAttackWrapperModule
 from modules.cmdi_tester import CommandInjectionTesterModule
 from modules.ldap_injection_tester import LDAPInjectionTesterModule
+from modules.ssti_tester import SSTITesterModule
+from modules.xxe_tester import XXETesterModule
+from modules.nosql_injection_tester import NoSQLInjectionTesterModule
 from modules.xpath_injection_tester import XPathInjectionTesterModule
 from modules.weak_randomness_tester import WeakRandomnessTesterModule
 from modules.lfi_tester import LFITesterModule
@@ -822,6 +825,54 @@ class TestLDAPInjectionTester(VulnAppTestCase):
         results = module.run()
         self.assertFalse(results["vulnerable"])
         self.assertEqual(results["boolean_based"], [])
+
+
+class TestSSTITester(VulnAppTestCase):
+    """A template expression must come back COMPUTED (twice, with different
+    numbers) -- an endpoint that only echoes input must never be flagged."""
+
+    def test_flags_evaluated_template_expression(self):
+        module = SSTITesterModule(f"{self.base_url}/ssti?name=guest", {"crawled_pages_list": []})
+        results = module.run()
+        self.assertTrue(results["vulnerable"])
+        self.assertEqual(results["param_based"][0]["engine"], "Jinja2 (Python)")
+
+    def test_no_false_positive_on_reflection(self):
+        module = SSTITesterModule(f"{self.base_url}/ssti_safe?name=guest", {"crawled_pages_list": []})
+        self.assertFalse(module.run()["vulnerable"])
+
+
+class TestXXETester(VulnAppTestCase):
+    def test_flags_external_entity_file_read(self):
+        results = XXETesterModule(f"{self.base_url}/xml", {"crawled_pages_list": []}).run()
+        self.assertEqual([f["type"] for f in results["findings"]], ["file_read"])
+
+    def test_flags_internal_entity_expansion_only(self):
+        results = XXETesterModule(f"{self.base_url}/xml_internal", {"crawled_pages_list": []}).run()
+        self.assertEqual([f["type"] for f in results["findings"]], ["entity_expansion"])
+
+    def test_no_false_positive_when_body_is_echoed(self):
+        results = XXETesterModule(f"{self.base_url}/xml_safe", {"crawled_pages_list": []}).run()
+        self.assertFalse(results["vulnerable"])
+
+    def test_skips_endpoints_that_do_not_take_xml(self):
+        results = XXETesterModule(f"{self.base_url}/does-not-exist", {"crawled_pages_list": []}).run()
+        self.assertFalse(results["vulnerable"])
+
+
+class TestNoSQLInjectionTester(VulnAppTestCase):
+    def test_flags_operator_injection_in_query(self):
+        results = NoSQLInjectionTesterModule(f"{self.base_url}/nosql?user=alice", {"crawled_pages_list": []}).run()
+        self.assertTrue(results["vulnerable"])
+        self.assertEqual(results["param_based"][0]["type"], "error_based")
+
+    def test_flags_json_login_bypass(self):
+        results = NoSQLInjectionTesterModule(f"{self.base_url}/nosql/login", {"crawled_pages_list": []}).run()
+        self.assertEqual([f["type"] for f in results["form_based"]], ["json_operator_boolean"])
+
+    def test_no_false_positive_on_reflection(self):
+        results = NoSQLInjectionTesterModule(f"{self.base_url}/nosql_safe?user=alice", {"crawled_pages_list": []}).run()
+        self.assertFalse(results["vulnerable"])
 
 
 class TestXPathInjectionTester(VulnAppTestCase):

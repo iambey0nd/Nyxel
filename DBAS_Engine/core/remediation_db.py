@@ -400,6 +400,92 @@ REMEDIATION_DB = {
         ]
     },
 
+    "Server_Side_Template_Injection": {
+        "title": "Never Render User Input as a Template",
+        "business_impact": "An attacker can run code inside the template engine, which in most engines means running commands on the server: full compromise of the application, its data and its credentials.",
+        "steps": [
+            "Pass user input to templates only as data (template variables), never as part of the template source itself.",
+            "Don't build templates by concatenating or formatting strings that contain user input (e.g. render_template_string(f\"Hello {name}\")).",
+            "If users must supply templates, use a logic-less engine or the engine's sandbox mode, and keep it patched.",
+            "Run the application with least privilege so a compromise reaches as little as possible.",
+        ],
+        "references": [
+            "PortSwigger: Server-side template injection",
+            "CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine",
+        ]
+    },
+
+    "XXE_File_Read": {
+        "title": "Disable DTDs and External Entities in the XML Parser",
+        "business_impact": "An attacker can read files from the server (configuration, keys, credentials) and often make the server send requests to internal systems (SSRF).",
+        "steps": [
+            "Disable DOCTYPE declarations entirely in every XML parser that handles untrusted input (the most reliable fix).",
+            "If DTDs are needed, disable external general and parameter entities and external DTD loading.",
+            "In Python use defusedxml; in Java set disallow-doctype-decl; in .NET set DtdProcessing.Prohibit; in PHP keep libxml entity loading off.",
+            "Prefer JSON for APIs that don't need XML.",
+        ],
+        "references": [
+            "OWASP XML External Entity Prevention Cheat Sheet",
+            "CWE-611: Improper Restriction of XML External Entity Reference",
+        ]
+    },
+
+    "XXE_External_Entity": {
+        "title": "Disable DTDs and External Entities in the XML Parser",
+        "business_impact": "The parser tries to load external resources named in the request. Even when content isn't returned, this usually allows blind file exfiltration and server-side requests to internal systems.",
+        "steps": [
+            "Disable DOCTYPE declarations in every XML parser that handles untrusted input.",
+            "Otherwise disable external general/parameter entities and external DTD loading.",
+            "Don't return parser error details to clients.",
+        ],
+        "references": [
+            "OWASP XML External Entity Prevention Cheat Sheet",
+            "CWE-611: Improper Restriction of XML External Entity Reference",
+        ]
+    },
+
+    "XML_Entity_Expansion": {
+        "title": "Disable DTD Processing for Untrusted XML",
+        "business_impact": "A small request with nested entities (\"billion laughs\") can expand to gigabytes in memory and take the service down. DTD processing is also the precondition for XXE.",
+        "steps": [
+            "Disable DOCTYPE declarations in parsers that handle untrusted input.",
+            "If DTDs are required, cap entity expansion (most parsers have a limit setting) and keep external entities off.",
+        ],
+        "references": [
+            "OWASP XML Security Cheat Sheet",
+            "CWE-776: Improper Restriction of Recursive Entity References in DTDs",
+        ]
+    },
+
+    "NoSQL_Injection": {
+        "title": "Reject Query Operators in User Input",
+        "business_impact": "An attacker can change database queries: bypass logins, read other users' records, or run server-side JavaScript where $where is enabled.",
+        "steps": [
+            "Validate that each input is the expected primitive type (string, number) before it reaches a query; reject objects and arrays.",
+            "Strip or reject keys starting with $ (e.g. with mongo-sanitize / express-mongo-sanitize).",
+            "Disable server-side JavaScript ($where, mapReduce) if it isn't used.",
+            "Use a schema/ODM with strict typing (e.g. Mongoose with strictQuery) and return generic errors.",
+        ],
+        "references": [
+            "OWASP Testing Guide: Testing for NoSQL Injection",
+            "CWE-943: Improper Neutralization of Special Elements in Data Query Logic",
+        ]
+    },
+
+    "NoSQL_Injection_Boolean": {
+        "title": "Reject Query Operators in User Input",
+        "business_impact": "Operators like $ne and $gt in a login form let an attacker sign in without a password, and in search fields expose records they shouldn't see.",
+        "steps": [
+            "Validate input types before querying: a username or password must be a string, never an object.",
+            "Strip or reject keys starting with $ in query strings and JSON bodies.",
+            "Use a schema/ODM with strict typing and casting.",
+        ],
+        "references": [
+            "OWASP Testing Guide: Testing for NoSQL Injection",
+            "CWE-943: Improper Neutralization of Special Elements in Data Query Logic",
+        ]
+    },
+
     "LDAP_Injection": {
         "title": "Use Parameterized LDAP Filters & Escape Special Characters",
         "business_impact": "An attacker can manipulate directory search filters to bypass authentication, enumerate arbitrary directory entries, or extract data (usernames, group membership, sometimes password hashes) beyond what the application intends to expose.",

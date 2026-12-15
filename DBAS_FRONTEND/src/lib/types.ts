@@ -399,6 +399,21 @@ export const DAST_MODULE_GROUPS: { label: string; modules: ModuleInfo[] }[] = [
         description:
           'Tests URL parameters and form fields for XPath injection — unsanitized input reaching an XML-backed query — via XML-library error disclosure and boolean-based blind detection.',
       },
+      {
+        name: 'SSTI Tester',
+        description:
+          'Tests parameters and form fields for server-side template injection (Jinja2, Twig, Freemarker, ERB and others) by sending arithmetic in each engine’s syntax and checking the result comes back computed — usually a path to remote code execution.',
+      },
+      {
+        name: 'NoSQL Injection Tester',
+        description:
+          'Tests for MongoDB-style operator injection ($ne, $eq, unknown operators) in query strings and JSON form bodies — the classic NoSQL login bypass and data exposure.',
+      },
+      {
+        name: 'XXE Tester',
+        description:
+          'Finds endpoints that accept XML and checks whether their parser expands DTD entities or loads external entities (file read, SSRF, “billion laughs” denial of service).',
+      },
     ],
   },
   {
