@@ -228,9 +228,12 @@ class BaseModule(ABC):
                 if entry is None:
                     if len(self._coverage) >= _COVERAGE_ENDPOINT_CAP:
                         return None
-                    entry = self._coverage[(req.method, endpoint)] = {"params": set(), "requests": 0}
+                    entry = self._coverage[(req.method, endpoint)] = {"params": set(), "requests": 0, "blocked": 0}
                 entry["params"].update(params)
                 entry["requests"] += 1
+                # The status the module actually got back (after redirects).
+                if response.status_code in (403, 429, 503):
+                    entry["blocked"] += 1
         except Exception:
             pass  # bookkeeping must never break a scan
         return None
@@ -247,6 +250,9 @@ class BaseModule(ABC):
         return {
             "endpoint_count": len({u for (_, u), _ in items}),
             "request_count": sum(v["requests"] for _, v in items),
+            # 403/429/503 answers: usually a WAF, CDN or bot protection
+            # refusing the scanner rather than the application responding.
+            "blocked_count": sum(v.get("blocked", 0) for _, v in items),
             "param_count": len({(u, p) for (_, u), v in items for p in v["params"]}),
             "endpoints": endpoints,
             "truncated": len(items) >= _COVERAGE_ENDPOINT_CAP,

@@ -184,6 +184,8 @@ export interface HistoryEntry {
   codebase_filename?: string | null
   /** What each module sent test requests to. Absent on older scans. */
   coverage?: Record<string, ModuleCoverage>
+  /** Why this scan's results may be incomplete. */
+  scan_caveats?: string[]
   report_pdf?: string
   poc_pdf?: string
   remediation_pdf?: string
@@ -618,6 +620,8 @@ export interface ModuleCoverage {
   endpoint_count: number
   param_count: number
   request_count: number
+  /** 403/429/503 answers: a firewall or bot protection refusing the scanner. */
+  blocked_count?: number
   endpoints: CoverageEndpoint[]
   truncated?: boolean
 }

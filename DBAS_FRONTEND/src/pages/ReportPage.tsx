@@ -1,6 +1,6 @@
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Download, Radar, ScrollText, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Download, Radar, ScrollText, ShieldCheck } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
@@ -134,6 +134,20 @@ export function ReportPage() {
           </Card>
         )}
 
+        {entry.scan_caveats && entry.scan_caveats.length > 0 && (
+          <div className="rounded-xl border border-medium/40 bg-medium-soft px-4 py-3 text-sm text-text">
+            <p className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="size-4 text-medium" />
+              This scan’s results are incomplete
+            </p>
+            <ul className="mt-2 list-disc space-y-1 pl-6 text-text-secondary">
+              {entry.scan_caveats.map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {/* Findings */}
         <Card>
           <CardHeader title="Findings" subtitle={`${sortedFindings.length} total — click one for full evidence & remediation`} action={<ScrollText className="size-4 text-text-muted" />} />
@@ -211,6 +225,7 @@ function CoverageCard({ coverage }: { coverage: Record<string, ModuleCoverage> }
                 <th className="pb-2 text-right font-medium">Endpoints</th>
                 <th className="pb-2 text-right font-medium">Parameters</th>
                 <th className="pb-2 text-right font-medium">Requests</th>
+                <th className="pb-2 text-right font-medium">Blocked</th>
               </tr>
             </thead>
             <tbody>
@@ -229,10 +244,13 @@ function CoverageCard({ coverage }: { coverage: Record<string, ModuleCoverage> }
                     <td className="py-2 text-right text-text-secondary">{c.endpoint_count}</td>
                     <td className="py-2 text-right text-text-secondary">{c.param_count}</td>
                     <td className="py-2 text-right text-text-secondary">{c.request_count}</td>
+                    <td className={cn('py-2 text-right', c.blocked_count ? 'text-medium' : 'text-text-secondary')}>
+                      {c.blocked_count ?? '—'}
+                    </td>
                   </tr>
                   {open === name && (
                     <tr>
-                      <td colSpan={4} className="pb-3">
+                      <td colSpan={5} className="pb-3">
                         <ul className="space-y-1 rounded-md bg-surface-alt p-3 text-xs">
                           {c.endpoints.map((e) => (
                             <li key={`${e.method} ${e.url}`} className="break-all text-text-secondary">

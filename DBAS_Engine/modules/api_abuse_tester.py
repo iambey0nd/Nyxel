@@ -168,13 +168,12 @@ class APIAbuseTesterModule(BaseModule):
                 "codes can't be attributed to rate limiting specifically -- this looks like a "
                 "pre-existing endpoint condition, not evidence for or against a rate-limiting control."
             )
-            self.log_poc_event(
-                "Rate_Limit_Bypass_Inconclusive",
-                {"url": self.target, "method": "GET", "headers": dict(self.session.headers)},
-                f"Baseline check ({baseline_dist}) already showed throttle-like/error status codes "
-                f"under light load, before the {rl_stats['volume']}-request burst test began -- "
-                "rate-limiting conclusion is inconclusive, not a confirmed absence.",
-                severity="Info",
+            # Not a finding: it says nothing about the target either way.
+            # Reported as a scan note instead (see orchestrator's caveats).
+            self.results["scan_caveat"] = (
+                f"API Abuse Tester: the rate-limiting test was inconclusive, because the target "
+                f"already answered light, normal traffic with {baseline_dist} before the burst "
+                f"test began (often a CDN or bot-protection layer challenging the scanner)."
             )
         elif not throttle_signal:
             self.results["vulnerability"] = "No Rate Limiting Enforced (no 429/403/503 or connection drops seen)."

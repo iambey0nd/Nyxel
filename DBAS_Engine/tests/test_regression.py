@@ -1892,6 +1892,42 @@ class TestPlatformAdmin(unittest.TestCase):
             self.assertEqual(r.status_code, 403)
 
 
+class TestScanCoverageCaveats(unittest.TestCase):
+    """A scan whose crawler failed, or whose traffic a CDN/WAF mostly
+    blocked, must say so in the report instead of reading as a clean
+    result (a real Vercel scan did exactly this: 0 pages crawled, 403s
+    everywhere, one Info finding, and no warning)."""
+
+    def test_failed_crawler_module_errors_and_blocking_are_reported(self):
+        from core.orchestrator import NyxelEngine
+        results = {
+            "Apex Collector": {"error": "BrowserType.launch: Executable doesn't exist at /x\nmore"},
+            "Bot Evaluator": {"error": "returned non-zero exit status 1"},
+            "API Abuse Tester": {"scan_caveat": "API Abuse Tester: the rate-limiting test was inconclusive"},
+            "SQLi Scanner": {"vulnerable": False},
+        }
+        coverage = {"SQLi Scanner": {"request_count": 80, "blocked_count": 60},
+                    "XSS Scanner": {"request_count": 20, "blocked_count": 0}}
+        notes = NyxelEngine._coverage_caveats(results, coverage, "Apex Collector")
+        text = " | ".join(notes)
+        self.assertIn("crawler failed to run, so only the start URL was tested", text)
+        self.assertIn("Executable doesn't exist", text)
+        self.assertNotIn("more", text)  # first line only
+        self.assertIn("Bot Evaluator failed to run", text)
+        self.assertIn("rate-limiting test was inconclusive", text)
+        self.assertIn("refused 60 of 100 test requests (60%)", text)
+
+    def test_quiet_scan_has_no_caveats(self):
+        from core.orchestrator import NyxelEngine
+        results = {"Apex Collector": {"crawled_pages": [{"url": "https://x"}]}, "SQLi Scanner": {}}
+        coverage = {"SQLi Scanner": {"request_count": 200, "blocked_count": 3}}
+        self.assertEqual(NyxelEngine._coverage_caveats(results, coverage, "Apex Collector"), [])
+
+    def test_xpath_display_name(self):
+        from core.orchestrator import _class_to_display_name
+        self.assertEqual(_class_to_display_name("XPathInjectionTesterModule"), "XPath Injection Tester")
+
+
 class TestAIReviewVerdicts(unittest.TestCase):
     """AI review closes each finding as confirmed, ruled out (only with a
     named protecting control), or needs follow-up, and can dispute the

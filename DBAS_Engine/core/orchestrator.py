@@ -4,7 +4,7 @@ import uuid
 import concurrent.futures
 import contextvars
 import re
-from typing import List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime
 
 from .poc_generator import POCGenerator
@@ -38,6 +38,7 @@ def _class_to_display_name(class_name: str) -> str:
     name = name.replace('SQ Li', 'SQLi')
     # Same kind of mis-split: "NoSQLInjection" -> "No SQL Injection".
     name = name.replace('No SQL', 'NoSQL')
+    name = name.replace('X Path', 'XPath')
     return name.strip()
 
 
@@ -315,6 +316,45 @@ class NyxelEngine:
         return keep, skipped
 
     # ── Main pipeline ───────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _coverage_caveats(all_results: dict, coverage: dict, recon_name: Optional[str]) -> list:
+        """Things that make a scan's results incomplete, stated in the report
+        so "no findings" is never mistaken for "tested and clean"."""
+        notes = []
+        recon = all_results.get(recon_name) if recon_name else None
+        if isinstance(recon, dict):
+            pages = recon.get("crawled_pages")
+            page_count = len(pages) if isinstance(pages, list) else 0
+            if recon.get("error"):
+                first_line = str(recon["error"]).strip().splitlines()[0][:160]
+                notes.append(
+                    "The crawler failed to run, so only the start URL was tested: links, forms and "
+                    f"parameters on other pages were never reached. Cause: {first_line}")
+            elif page_count == 0:
+                notes.append(
+                    "The crawler found no pages beyond the start URL, so only that URL was tested. "
+                    "The site may render its content with JavaScript the crawler couldn't follow, or "
+                    "block automated browsers.")
+
+        for name, result in all_results.items():
+            if name == recon_name or not isinstance(result, dict):
+                continue
+            if result.get("error"):
+                first_line = str(result["error"]).strip().splitlines()[0][:160]
+                notes.append(f"{name} failed to run: {first_line}")
+            if result.get("scan_caveat"):
+                notes.append(str(result["scan_caveat"]))
+
+        total = sum(c.get("request_count", 0) for c in coverage.values())
+        blocked = sum(c.get("blocked_count", 0) for c in coverage.values())
+        if total >= 50 and blocked / total >= 0.25:
+            notes.append(
+                f"The target refused {blocked} of {total} test requests ({blocked * 100 // total}%) with "
+                "403/429/503 responses, typically a WAF, CDN or bot-protection layer (e.g. Vercel, "
+                "Cloudflare) blocking the scanner. Vulnerabilities behind it were likely not reached; "
+                "allowlist the scanner or test a deployment without bot protection.")
+        return notes
 
     async def execute(self):
         """
@@ -696,6 +736,8 @@ class NyxelEngine:
             summary = summary_fn() if callable(summary_fn) else None
             if summary:
                 coverage[_class_to_display_name(mod.__class__.__name__)] = summary
+
+        scan_caveats.extend(self._coverage_caveats(all_results, coverage, apex_display))
 
         metadata = {
             "engine_version":        "1.0.0",

@@ -1021,6 +1021,46 @@ def _stop_workspace_scans(workspace_id: str) -> int:
 app.state.on_workspace_suspended = _stop_workspace_scans
 
 
+def _crawler_browser_installed() -> Optional[bool]:
+    """Whether the Chromium build this Playwright version needs is on disk,
+    read from Playwright's own manifest (no browser is launched). None if
+    it can't be determined."""
+    try:
+        import playwright
+        manifest = os.path.join(os.path.dirname(playwright.__file__), "driver", "package", "browsers.json")
+        with open(manifest) as f:
+            browsers = {b["name"]: b["revision"] for b in json.load(f)["browsers"]}
+    except Exception:
+        return None
+    root = os.getenv("PLAYWRIGHT_BROWSERS_PATH")
+    if not root or root == "0":
+        if sys.platform == "darwin":
+            root = os.path.expanduser("~/Library/Caches/ms-playwright")
+        elif sys.platform.startswith("win"):
+            root = os.path.join(os.getenv("LOCALAPPDATA", ""), "ms-playwright")
+        else:
+            root = os.path.expanduser("~/.cache/ms-playwright")
+    candidates = [f"chromium_headless_shell-{browsers.get('chromium-headless-shell')}",
+                  f"chromium-{browsers.get('chromium')}"]
+    return any(os.path.isdir(os.path.join(root, c)) for c in candidates)
+
+
+def _check_crawler_browser() -> None:
+    """The crawler and Bot Detection Evaluator drive Playwright's Chromium.
+    When it's missing (e.g. after a Playwright upgrade or a cleared cache)
+    they fail on every scan, so say so at startup instead of letting scans
+    quietly test only their start URL."""
+    if _crawler_browser_installed() is False:
+        print("[!] Playwright's Chromium browser is missing: the crawler and Bot Detection Evaluator "
+              "can't run, so web scans will only test their start URL. Install it with:\n"
+              "    .venv/bin/python -m playwright install chromium")
+
+
+@app.on_event("startup")
+async def _warn_if_crawler_browser_missing():
+    asyncio.get_running_loop().run_in_executor(None, _check_crawler_browser)
+
+
 @app.on_event("startup")
 async def _recover_scan_jobs():
     """After a restart: scans that were running are gone (refund them), and

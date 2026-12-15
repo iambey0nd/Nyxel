@@ -762,7 +762,8 @@ class ReportManager:
             f"The maximum severity level detected is {risk}."
             + (f" {suppressed_count} additional finding(s) previously marked false-positive/accepted-risk "
                f"for this target were suppressed from this summary." if suppressed_count else "")
-            + " Critical and High findings should be remediated immediately.",
+            + (" Critical and High findings should be remediated immediately."
+               if counts["critical"] or counts["high"] else ""),
             # What this scan's actual findings imply for the client's compliance
             # obligations — built strictly from findings produced this run, not a
             # static claim of blanket framework coverage. See compliance_mapper.py.
@@ -865,6 +866,8 @@ class ReportManager:
                 "scope": metadata.get("scope", "Full Scan"),
                 "modules_run": metadata.get("modules_run", []),
                 "codebase_filename": metadata.get("codebase_filename"),
+                # Why results may be incomplete (crawler failed, target blocked the scanner...).
+                "scan_caveats": metadata.get("scan_caveats") or [],
                 # Per-module coverage for the dashboard; endpoint lists are
                 # trimmed here (the JSON report keeps them in full).
                 "coverage": {
@@ -1130,7 +1133,7 @@ class ReportManager:
         story.append(Paragraph("1. Executive Summary", style_h1))
         story.append(Paragraph(
             f"This security assessment presents the findings identified across the target architecture: <b>{_pdf_safe(display_target)}</b>. "
-            f"The assessment was executed by the Nyxel Engine in a secure, non-destructive audit sequence.",
+            "The assessment was run by the Nyxel engine's automated test modules.",
             style_body
         ))
         
@@ -1251,8 +1254,11 @@ class ReportManager:
         story.append(PageBreak())
         story.append(Paragraph("3. Scope of Assessment", style_h1))
         story.append(Paragraph(
-            f"The assessment was scoped under standard verification criteria. The targets audited include: <b>{_pdf_safe(display_target)}</b>. "
-            f"The active scanning profile mapped both codebase artifacts and live runtime endpoints.",
+            f"Target: <b>{_pdf_safe(display_target)}</b>. "
+            + ("The assessment analysed the submitted source code and its dependencies."
+               if metadata.get("codebase_filename") or str(target).startswith(("/", "uploads"))
+               else "The assessment sent live test traffic to the running application and the pages "
+                    "and endpoints discovered from it."),
             style_body
         ))
 
@@ -1263,14 +1269,16 @@ class ReportManager:
             story.append(Spacer(1, 10))
             story.append(Paragraph("<b>Test Coverage</b>", style_meta_label))
             story.append(Paragraph(
-                "Endpoints and parameters each module sent test requests to. Modules that use a browser or "
-                "their own network client aren't listed here.", style_body))
+                "Endpoints and parameters each module sent test requests to. \"Blocked\" counts 403/429/503 "
+                "answers, usually a firewall or bot protection refusing the scanner. Modules that use a browser "
+                "or their own network client aren't listed here.", style_body))
             story.append(Spacer(1, 6))
             cov_rows = [[
                 Paragraph("<b>Module</b>", style_meta_label),
                 Paragraph("<b>Endpoints</b>", style_meta_label),
                 Paragraph("<b>Parameters</b>", style_meta_label),
                 Paragraph("<b>Requests</b>", style_meta_label),
+                Paragraph("<b>Blocked</b>", style_meta_label),
             ]]
             for mod_name in sorted(coverage):
                 c = coverage[mod_name]
@@ -1279,8 +1287,9 @@ class ReportManager:
                     Paragraph(str(c.get("endpoint_count", 0)), style_body),
                     Paragraph(str(c.get("param_count", 0)), style_body),
                     Paragraph(str(c.get("request_count", 0)), style_body),
+                    Paragraph(str(c.get("blocked_count", 0)), style_body),
                 ])
-            t_cov = Table(cov_rows, colWidths=[2.8*inch, 1.2*inch, 1.2*inch, 1.2*inch])
+            t_cov = Table(cov_rows, colWidths=[2.4*inch, 1.0*inch, 1.0*inch, 1.0*inch, 1.0*inch])
             t_cov.setStyle(TableStyle([
                 ('VALIGN', (0,0), (-1,-1), 'TOP'),
                 ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#f1f5f9')),
@@ -1463,8 +1472,10 @@ class ReportManager:
         story.append(PageBreak())
         story.append(Paragraph("6. Risk Assessment & Responsible Disclosure", style_h1))
         story.append(Paragraph(
-            "This report has been compiled and submitted in good faith to assist in improving the target security posture. "
-            "All observations are validated via dynamic vulnerability evidence (Proof-of-Concept outputs). No user data was retained.",
+            "This report has been compiled in good faith to help improve the target's security posture. "
+            "Each finding includes the evidence the scanner recorded; findings without a working proof of concept "
+            "should be confirmed manually. Automated testing does not find every vulnerability, so a clean "
+            "result is not a guarantee of security.",
             style_body
         ))
         
