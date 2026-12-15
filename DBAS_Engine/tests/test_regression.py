@@ -874,6 +874,17 @@ class TestNoSQLInjectionTester(VulnAppTestCase):
         results = NoSQLInjectionTesterModule(f"{self.base_url}/nosql_safe?user=alice", {"crawled_pages_list": []}).run()
         self.assertFalse(results["vulnerable"])
 
+    def test_coverage_records_what_was_tested(self):
+        """The report's coverage map: endpoints and parameter names a
+        module actually sent requests to, with operator suffixes like
+        user[$ne] folded back into the parameter they target."""
+        module = NoSQLInjectionTesterModule(f"{self.base_url}/nosql_safe?user=alice", {"crawled_pages_list": []})
+        module.run()
+        cov = module.coverage_summary()
+        self.assertEqual(cov["endpoint_count"], 1)
+        self.assertGreaterEqual(cov["request_count"], 5)
+        self.assertEqual(cov["endpoints"][0]["params"], ["user"])
+
 
 class TestXPathInjectionTester(VulnAppTestCase):
     """

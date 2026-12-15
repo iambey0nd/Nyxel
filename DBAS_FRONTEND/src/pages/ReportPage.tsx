@@ -1,6 +1,7 @@
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Download, ScrollText, ShieldCheck } from 'lucide-react'
+import { ChevronRight, Download, Radar, ScrollText, ShieldCheck } from 'lucide-react'
+import { Fragment, useState } from 'react'
 import { AppShell } from '../components/layout/AppShell'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
@@ -8,7 +9,7 @@ import { SeverityBadge, Badge } from '../components/ui/Badge'
 import { Spinner, EmptyState } from '../components/ui/Misc'
 import { api } from '../lib/api'
 import { cn, formatDuration, formatTimestamp, severityRank } from '../lib/utils'
-import type { ReportFinding } from '../lib/types'
+import type { ModuleCoverage, ReportFinding } from '../lib/types'
 
 const RISK_TONE: Record<string, string> = {
   CRITICAL: 'text-critical bg-critical-soft',
@@ -143,6 +144,8 @@ export function ReportPage() {
             {!sortedFindings.length && <p className="py-8 text-center text-sm text-text-muted">No findings.</p>}
           </CardBody>
         </Card>
+
+        {entry.coverage && Object.keys(entry.coverage).length > 0 && <CoverageCard coverage={entry.coverage} />}
       </div>
     </AppShell>
   )
@@ -182,5 +185,77 @@ function FindingRow({ finding, scanId, index }: { finding: ReportFinding; scanId
       </div>
       <ChevronRight className="size-4 shrink-0 text-text-muted" />
     </Link>
+  )
+}
+
+/** What each module actually tested, so a clean result reads as "tested and
+ * clean" rather than "maybe nothing ran". */
+function CoverageCard({ coverage }: { coverage: Record<string, ModuleCoverage> }) {
+  const [open, setOpen] = useState<string | null>(null)
+  const modules = Object.entries(coverage).sort(([a], [b]) => a.localeCompare(b))
+  const endpoints = new Set(modules.flatMap(([, c]) => c.endpoints.map((e) => e.url)))
+  const requests = modules.reduce((n, [, c]) => n + c.request_count, 0)
+  return (
+    <Card>
+      <CardHeader
+        title="Test Coverage"
+        subtitle={`${modules.length} modules sent ${requests.toLocaleString()} requests to ${endpoints.size} endpoint${endpoints.size === 1 ? '' : 's'}`}
+        action={<Radar className="size-4 text-text-muted" />}
+      />
+      <CardBody>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-text-muted">
+                <th className="pb-2 font-medium">Module</th>
+                <th className="pb-2 text-right font-medium">Endpoints</th>
+                <th className="pb-2 text-right font-medium">Parameters</th>
+                <th className="pb-2 text-right font-medium">Requests</th>
+              </tr>
+            </thead>
+            <tbody>
+              {modules.map(([name, c]) => (
+                <Fragment key={name}>
+                  <tr
+                    className="cursor-pointer border-t border-border hover:bg-surface-alt"
+                    onClick={() => setOpen(open === name ? null : name)}
+                  >
+                    <td className="py-2 pr-3 text-text">
+                      <span className="flex items-center gap-1.5">
+                        <ChevronRight className={cn('size-3.5 text-text-muted transition-transform', open === name && 'rotate-90')} />
+                        {name}
+                      </span>
+                    </td>
+                    <td className="py-2 text-right text-text-secondary">{c.endpoint_count}</td>
+                    <td className="py-2 text-right text-text-secondary">{c.param_count}</td>
+                    <td className="py-2 text-right text-text-secondary">{c.request_count}</td>
+                  </tr>
+                  {open === name && (
+                    <tr>
+                      <td colSpan={4} className="pb-3">
+                        <ul className="space-y-1 rounded-md bg-surface-alt p-3 text-xs">
+                          {c.endpoints.map((e) => (
+                            <li key={`${e.method} ${e.url}`} className="break-all text-text-secondary">
+                              <span className="font-mono text-text-muted">{e.method}</span> {e.url}
+                              {e.params.length > 0 && <span className="text-text-muted"> · {e.params.join(', ')}</span>}
+                            </li>
+                          ))}
+                          {c.endpoints.length < c.endpoint_count && (
+                            <li className="text-text-muted">…and more in the JSON report.</li>
+                          )}
+                        </ul>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-3 text-xs text-text-muted">
+          Modules that drive a browser or their own network client aren’t listed.
+        </p>
+      </CardBody>
+    </Card>
   )
 }

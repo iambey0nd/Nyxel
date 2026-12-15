@@ -865,6 +865,13 @@ class ReportManager:
                 "scope": metadata.get("scope", "Full Scan"),
                 "modules_run": metadata.get("modules_run", []),
                 "codebase_filename": metadata.get("codebase_filename"),
+                # Per-module coverage for the dashboard; endpoint lists are
+                # trimmed here (the JSON report keeps them in full).
+                "coverage": {
+                    name: {**{k: v for k, v in c.items() if k != "endpoints"},
+                           "endpoints": c.get("endpoints", [])[:50]}
+                    for name, c in (metadata.get("coverage") or {}).items()
+                },
                 "report_pdf": f"dbas_report_{timestamp}.pdf",
                 "poc_pdf": f"dbas_poc_report_{timestamp}.pdf",
                 "remediation_pdf": f"dbas_remediation_report_{timestamp}.pdf"
@@ -1248,7 +1255,41 @@ class ReportManager:
             f"The active scanning profile mapped both codebase artifacts and live runtime endpoints.",
             style_body
         ))
-        
+
+        # Test coverage: what each module actually sent requests to, so
+        # "no findings" can be read as "tested and clean", not "untested".
+        coverage = metadata.get("coverage") or {}
+        if coverage:
+            story.append(Spacer(1, 10))
+            story.append(Paragraph("<b>Test Coverage</b>", style_meta_label))
+            story.append(Paragraph(
+                "Endpoints and parameters each module sent test requests to. Modules that use a browser or "
+                "their own network client aren't listed here.", style_body))
+            story.append(Spacer(1, 6))
+            cov_rows = [[
+                Paragraph("<b>Module</b>", style_meta_label),
+                Paragraph("<b>Endpoints</b>", style_meta_label),
+                Paragraph("<b>Parameters</b>", style_meta_label),
+                Paragraph("<b>Requests</b>", style_meta_label),
+            ]]
+            for mod_name in sorted(coverage):
+                c = coverage[mod_name]
+                cov_rows.append([
+                    Paragraph(_pdf_safe(mod_name), style_body),
+                    Paragraph(str(c.get("endpoint_count", 0)), style_body),
+                    Paragraph(str(c.get("param_count", 0)), style_body),
+                    Paragraph(str(c.get("request_count", 0)), style_body),
+                ])
+            t_cov = Table(cov_rows, colWidths=[2.8*inch, 1.2*inch, 1.2*inch, 1.2*inch])
+            t_cov.setStyle(TableStyle([
+                ('VALIGN', (0,0), (-1,-1), 'TOP'),
+                ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#f1f5f9')),
+                ('GRID', (0,0), (-1,-1), 0.5, c_border),
+                ('TOPPADDING', (0,0), (-1,-1), 4),
+                ('BOTTOMPADDING', (0,0), (-1,-1), 4),
+            ]))
+            story.append(t_cov)
+
         story.append(PageBreak())
         
         # --- DETAILED FINDINGS ---

@@ -785,6 +785,15 @@ class NyxelEngine:
                     f"Semgrep-rule categories were NOT checked."
                 )
 
+        # What each module actually exercised (see BaseModule.coverage_summary),
+        # so a clean report can show it was a real test, not an empty one.
+        coverage = {}
+        for mod in ([apex_module] if apex_module else []) + list(attack_modules):
+            summary_fn = getattr(mod, "coverage_summary", None)
+            summary = summary_fn() if callable(summary_fn) else None
+            if summary:
+                coverage[_class_to_display_name(mod.__class__.__name__)] = summary
+
         metadata = {
             "engine_version":        "1.0.0",
             "scan_mode":             "intelligent" if intelligent_mode else "brute-force",
@@ -796,6 +805,7 @@ class NyxelEngine:
             "custom_logo":           self.config.get("logo", ""),
             "custom_theme":          self.config.get("theme", "dark"),
             "scan_caveats":          scan_caveats,
+            "coverage":              coverage,
         }
 
         # If this scan was launched via server.py's REST API, that request

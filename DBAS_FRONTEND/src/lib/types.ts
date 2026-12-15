@@ -168,6 +168,8 @@ export interface HistoryEntry {
   modules_run?: string[]
   // Only present for Code Review (SAST) scans launched via upload.
   codebase_filename?: string | null
+  /** What each module sent test requests to. Absent on older scans. */
+  coverage?: Record<string, ModuleCoverage>
   report_pdf?: string
   poc_pdf?: string
   remediation_pdf?: string
@@ -582,4 +584,19 @@ export interface CheckoutOrder {
   currency: string
   pack: CreditPack
   prefill: { name: string; email: string }
+}
+
+export interface CoverageEndpoint {
+  method: string
+  url: string
+  params: string[]
+  requests: number
+}
+
+export interface ModuleCoverage {
+  endpoint_count: number
+  param_count: number
+  request_count: number
+  endpoints: CoverageEndpoint[]
+  truncated?: boolean
 }

@@ -1,8 +1,13 @@
+import json
 import re
+import threading
 import requests
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
+
+# Coverage lists are capped so a crawl-heavy module can't bloat the report.
+_COVERAGE_ENDPOINT_CAP = 300
 
 
 # Field-name substrings that identify anti-CSRF tokens. These must be
@@ -181,6 +186,71 @@ class BaseModule(ABC):
         self.config = config
         self.results = {}
         self.poc_events = [] # Payloads that trigger a PoC generation
+        # What this module actually sent requests to, recorded by a hook on
+        # every session from get_http_session(): (method, endpoint) ->
+        # {"params": set, "requests": int}. Feeds the report's coverage map.
+        self._coverage = {}
+        self._coverage_lock = threading.Lock()
+
+    # ── Coverage ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _param_names(request) -> set:
+        """Parameter names a request carried (query string + form/JSON body),
+        with injected operator suffixes like user[$ne] folded into 'user'."""
+        names = set(parse_qs(urlparse(request.url).query, keep_blank_values=True).keys())
+        body = request.body
+        if isinstance(body, bytes):
+            body = body.decode("utf-8", "replace")
+        if isinstance(body, str) and body:
+            ctype = (request.headers.get("Content-Type") or "").lower()
+            if "json" in ctype:
+                try:
+                    parsed = json.loads(body)
+                    if isinstance(parsed, dict):
+                        names.update(parsed.keys())
+                except ValueError:
+                    pass
+            elif "x-www-form-urlencoded" in ctype:
+                names.update(parse_qs(body, keep_blank_values=True).keys())
+        return {re.sub(r"\[.*\]$", "", n) for n in names if n}
+
+    def _record_coverage(self, response, *args, **kwargs):
+        try:
+            # Coverage is recorded at the first hop: a redirect target the
+            # module never asked for isn't something it tested.
+            req = (response.history[0] if response.history else response).request
+            parsed = urlparse(req.url)
+            endpoint = f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"
+            params = self._param_names(req)
+            with self._coverage_lock:
+                entry = self._coverage.get((req.method, endpoint))
+                if entry is None:
+                    if len(self._coverage) >= _COVERAGE_ENDPOINT_CAP:
+                        return None
+                    entry = self._coverage[(req.method, endpoint)] = {"params": set(), "requests": 0}
+                entry["params"].update(params)
+                entry["requests"] += 1
+        except Exception:
+            pass  # bookkeeping must never break a scan
+        return None
+
+    def coverage_summary(self) -> Optional[dict]:
+        """What this module tested, or None if it made no tracked requests
+        (it uses its own HTTP client, a browser, or raw sockets)."""
+        with self._coverage_lock:
+            items = sorted(self._coverage.items(), key=lambda kv: (kv[0][1], kv[0][0]))
+        if not items:
+            return None
+        endpoints = [{"method": m, "url": u, "params": sorted(v["params"]), "requests": v["requests"]}
+                     for (m, u), v in items]
+        return {
+            "endpoint_count": len({u for (_, u), _ in items}),
+            "request_count": sum(v["requests"] for _, v in items),
+            "param_count": len({(u, p) for (_, u), v in items for p in v["params"]}),
+            "endpoints": endpoints,
+            "truncated": len(items) >= _COVERAGE_ENDPOINT_CAP,
+        }
 
     @property
     def display_name(self) -> str:
@@ -329,7 +399,8 @@ class BaseModule(ABC):
         which would corrupt a false-positive/false-negative measurement.
         """
         session = requests.Session()
-        
+        session.hooks["response"].append(self._record_coverage)
+
         # 1. Headers
         session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
