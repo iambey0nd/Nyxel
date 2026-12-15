@@ -1140,6 +1140,14 @@ class ReportManager:
         story.append(Spacer(1, 10))
         story.append(Paragraph(exec_summary["summary_text"], style_body))
 
+        if metadata.get("blocked_ratio", 0) >= 0.9:
+            story.append(Spacer(1, 8))
+            story.append(Paragraph(
+                "<b>This scan was blocked.</b> The target's firewall or bot protection refused almost all of "
+                "the test traffic, so these results do not reflect how secure the application is. Allowlist "
+                "the scanner (or test a deployment without bot protection) and run the scan again.",
+                style_body))
+
         scan_caveats = metadata.get("scan_caveats") or []
         if scan_caveats:
             style_caveat = ParagraphStyle(
@@ -1410,9 +1418,17 @@ class ReportManager:
                         rem_text += f"• {_pdf_safe(ref)}<br/>"
                 
                 f_elements.append(Paragraph(rem_text, style_body))
-                f_elements.append(Spacer(1, 20))
-                
-                story.append(KeepTogether(f_elements))
+
+                # Keep a finding's title, details table and description on
+                # one page, and let the rest flow. Keeping the whole finding
+                # together pushed long findings past the section heading
+                # (leaving it alone on a page) and spilled their trailing
+                # space onto an otherwise blank page.
+                head = 5 if len(f_elements) > 5 else len(f_elements)
+                story.append(KeepTogether(f_elements[:head]))
+                story.extend(f_elements[head:])
+                if idx < len(findings):
+                    story.append(Spacer(1, 20))
         
         # --- VULNERABILITY SUMMARY INDEX ---
         story.append(PageBreak())

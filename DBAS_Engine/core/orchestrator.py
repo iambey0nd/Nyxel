@@ -751,6 +751,9 @@ class NyxelEngine:
             "custom_theme":          self.config.get("theme", "dark"),
             "scan_caveats":          scan_caveats,
             "coverage":              coverage,
+            # Share of test requests the target refused (403/429/503).
+            "blocked_ratio":         (sum(c.get("blocked_count", 0) for c in coverage.values())
+                                      / max(1, sum(c.get("request_count", 0) for c in coverage.values()))),
         }
 
         # If this scan was launched via server.py's REST API, that request

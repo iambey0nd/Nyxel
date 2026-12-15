@@ -1784,6 +1784,8 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
     scans[scan_id].workspace_id = principal.workspace_id
     scans[scan_id].created_by_id = principal.user_id
     scans[scan_id].scan_type = scan_type
+    if req.scan_depth in SCAN_DEPTHS and scan_type == "DAST":
+        scans[scan_id].scope = f"{SCAN_DEPTHS[req.scan_depth]['label']} web app pentest"
     if principal.user is not None:
         scans[scan_id].operator = principal.user.name
     state = scans[scan_id]
