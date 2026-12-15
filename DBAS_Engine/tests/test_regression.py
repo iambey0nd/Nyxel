@@ -1987,6 +1987,42 @@ class TestScanHeaders(unittest.TestCase):
         server._validate_extra_headers({"x-vercel-protection-bypass": "abc123"})
 
 
+class TestLabTargets(unittest.TestCase):
+    """NYXEL_LAB_TARGETS lets admins scan listed practice sites without
+    domain verification -- never other roles, never customer workspaces."""
+
+    def setUp(self):
+        self._env = {k: os.environ.get(k) for k in ("NYXEL_LAB_TARGETS", "NYXEL_MODE")}
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_only_listed_hosts_and_only_admins(self):
+        from core.target_policy import lab_targets, lab_target_allowed
+        os.environ["NYXEL_LAB_TARGETS"] = " TestPHP.vulnweb.com , bad host!, juice.example.org. "
+        os.environ.pop("NYXEL_MODE", None)
+        self.assertEqual(lab_targets(), ["testphp.vulnweb.com", "juice.example.org"])
+        self.assertTrue(lab_target_allowed("testphp.vulnweb.com", "admin", False))
+        self.assertFalse(lab_target_allowed("testphp.vulnweb.com", "analyst", True))
+        self.assertFalse(lab_target_allowed("example.com", "admin", True))
+
+    def test_saas_mode_limits_to_the_operator_workspace(self):
+        from core.target_policy import lab_target_allowed
+        os.environ["NYXEL_LAB_TARGETS"] = "testphp.vulnweb.com"
+        os.environ["NYXEL_MODE"] = "saas"
+        self.assertFalse(lab_target_allowed("testphp.vulnweb.com", "admin", False))
+        self.assertTrue(lab_target_allowed("testphp.vulnweb.com", "admin", True))
+
+    def test_empty_by_default(self):
+        from core.target_policy import lab_targets
+        os.environ.pop("NYXEL_LAB_TARGETS", None)
+        self.assertEqual(lab_targets(), [])
+
+
 class TestAIReviewVerdicts(unittest.TestCase):
     """AI review closes each finding as confirmed, ruled out (only with a
     named protecting control), or needs follow-up, and can dispute the

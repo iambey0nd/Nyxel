@@ -74,7 +74,9 @@ export function NewScanPage() {
   const isDomainTarget = target.trim().length > 0 && isPublicHostname(targetHost)
   const { data: domains } = useQuery({ queryKey: ['domains'], queryFn: api.listDomains, enabled: isDomainTarget })
   const matchedDomain = domains?.find((d) => d.hostname === targetHost)
-  const domainVerified = !!matchedDomain?.verified
+  const { data: labTargets } = useQuery({ queryKey: ['lab-targets'], queryFn: api.getLabTargets, enabled: isDomainTarget })
+  const isLabTarget = !!labTargets?.hosts.includes(targetHost)
+  const domainVerified = !!matchedDomain?.verified || isLabTarget
 
   const authorizationGiven = isDomainTarget
     ? domainVerified
@@ -177,11 +179,18 @@ export function NewScanPage() {
             />
             <CardBody>
               {domainVerified ? (
+                isLabTarget && !matchedDomain?.verified ? (
+                <p className="text-sm text-text">
+                  <span className="font-mono text-text-secondary">{targetHost}</span> is a lab target listed by the server
+                  operator, so admins can scan it without verifying ownership.
+                </p>
+                ) : (
                 <p className="text-sm text-text">
                   <span className="font-mono text-text-secondary">{targetHost}</span> is verified
                   {matchedDomain?.verification_method ? ` via ${matchedDomain.verification_method}` : ''} — authorization
                   is satisfied automatically for this target.
                 </p>
+                )
               ) : (
                 <div className="space-y-2">
                   <p className="text-sm text-text">

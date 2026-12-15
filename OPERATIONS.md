@@ -216,6 +216,23 @@ plan's Bot Fight Mode can't be skipped by any rule.
 The New Scan page also takes up to 5 custom headers, for example Vercel's
 `x-vercel-protection-bypass` for a protected preview deployment.
 
+## Lab targets (testing against practice sites)
+
+Public practice sites such as testphp.vulnweb.com can't be verified on
+the Domains page because you don't own them. List them in
+`NYXEL_LAB_TARGETS` (comma-separated, in `DBAS_Engine/.env`) and restart:
+admins can then scan them without verification, and the report records
+the authorization as "Lab target listed by the server operator". Other
+roles still need a verified domain. In SaaS mode the list only applies to
+admins of the operator's own workspace, never to customers.
+
+Only list sites whose owners explicitly invite public scanning.
+
+The CLI never needs domain verification:
+
+    .venv/bin/python DBAS_Engine/cli.py --target http://testphp.vulnweb.com/ \
+        --confirm-authorized "Acunetix public test site"
+
 ## Optional scanner tools
 
 - **nuclei** (the "Nuclei Scanner" module, in Standard and Deep scans):

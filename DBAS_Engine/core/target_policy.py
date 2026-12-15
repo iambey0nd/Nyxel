@@ -106,3 +106,30 @@ def check_target_host(host: str) -> None:
         reason = _blocked_reason(ip)
         if reason:
             raise TargetPolicyError(f"Refusing to scan '{host}': {reason}.")
+
+
+def lab_targets() -> List[str]:
+    """Hostnames the server operator lists in NYXEL_LAB_TARGETS
+    (comma-separated), e.g. deliberately vulnerable practice sites such as
+    testphp.vulnweb.com that nobody scanning them can verify ownership of.
+    Admins may scan these without domain verification; see
+    lab_target_allowed()."""
+    raw = os.environ.get("NYXEL_LAB_TARGETS", "")
+    hosts = []
+    for part in raw.split(","):
+        h = part.strip().lower().rstrip(".")
+        if h and is_valid_host(h):
+            hosts.append(h)
+    return hosts
+
+
+def lab_target_allowed(host: str, role: str, is_default_workspace: bool) -> bool:
+    """True if `host` is an operator-listed lab target and the caller may
+    use it: an admin, and in SaaS mode only an admin of the operator's own
+    (default) workspace, so customers can never scan unverified sites."""
+    from .mode import is_saas
+    if role != "admin":
+        return False
+    if is_saas() and not is_default_workspace:
+        return False
+    return host.lower().rstrip(".") in lab_targets()

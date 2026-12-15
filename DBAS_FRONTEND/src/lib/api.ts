@@ -180,6 +180,7 @@ export const api = {
     apiFetch<{ name: string; value: string }>('/api/workspace/scan-header/rotate', { method: 'POST' }),
 
   getScanDepths: () => apiFetch<Record<ScanDepthId, ScanDepth>>('/api/scan/depths'),
+  getLabTargets: () => apiFetch<{ hosts: string[] }>('/api/scan/lab-targets'),
 
   // ── Platform administration (hosted mode, operators only) ───────────────
   platformOverview: () => apiFetch<PlatformOverview>('/api/platform/overview'),

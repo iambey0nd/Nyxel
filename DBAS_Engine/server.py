@@ -1170,6 +1170,25 @@ def get_scan_depths(_=Depends(verify_api_key)):
     return SCAN_DEPTHS
 
 
+def _is_lab_target_for(host: str, principal) -> bool:
+    from core.target_policy import lab_target_allowed
+    from core.auth.db import SessionLocal
+    from core.auth.workspaces import default_workspace_id
+    db = SessionLocal()
+    try:
+        is_default = principal.workspace_id == default_workspace_id(db)
+    finally:
+        db.close()
+    return lab_target_allowed(host, principal.role, is_default)
+
+
+@app.get("/api/scan/lab-targets")
+def get_lab_targets(principal=Depends(verify_api_key)):
+    """Lab targets this caller may scan without domain verification."""
+    from core.target_policy import lab_targets
+    return {"hosts": [h for h in lab_targets() if _is_lab_target_for(h, principal)]}
+
+
 _HEADER_NAME_RE = __import__("re").compile(r"^[A-Za-z0-9-]{1,64}$")
 _RESERVED_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "cookie", "authorization"}
 
@@ -1750,7 +1769,12 @@ async def start_scan(request: Request, req: ScanStartRequest, principal=Depends(
             raise HTTPException(
                 status_code=403,
                 detail="Only public, verified domains can be scanned. Add the domain on the Domains page first.")
-        if is_public_hostname(target_host):
+        if is_public_hostname(target_host) and _is_lab_target_for(target_host, principal):
+            # Operator-listed practice site (NYXEL_LAB_TARGETS), admins only.
+            who = principal.user.name if principal.user else "API key"
+            authorization = make_self_declared(
+                who, "Lab target listed by the server operator in NYXEL_LAB_TARGETS")
+        elif is_public_hostname(target_host):
             # A real internet-facing hostname has technical ownership proof
             # available (DNS/file/meta-tag — see core/domain_verification.py)
             # and Nyxel now requires it instead of accepting a free-text claim
