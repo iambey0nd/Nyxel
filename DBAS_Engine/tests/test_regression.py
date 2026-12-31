@@ -2681,3 +2681,60 @@ class TestSessionRevocation(unittest.TestCase):
             u = self.db.query(User).filter(User.email == self.EMAIL).first()
             u.hashed_password = hash_password(self.PASSWORD)
             self.db.commit()
+
+
+# ---------------------------------------------------------------------------
+# JS-bundle API route extraction (Apex Collector / JSIntel)
+#
+# Regression lock for the SPA crawling fix: modern Angular/React bundles build
+# request URLs inside backtick template literals (`${host}/rest/...`), which the
+# original quote-anchored pattern skipped entirely — so a single-page app's whole
+# API surface was invisible and every injection module got filtered out.
+# ---------------------------------------------------------------------------
+_APEX_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "modules", "apex_collector",
+)
+if _APEX_DIR not in sys.path:
+    sys.path.insert(0, _APEX_DIR)
+from apex_components.js_intel import JSIntel  # noqa: E402
+
+
+class TestJSRouteExtraction(unittest.TestCase):
+    def setUp(self):
+        self.js = JSIntel(base_url="http://target.test")
+
+    def test_template_literal_routes_are_extracted(self):
+        # Mirrors how Juice Shop's main.js actually constructs its URLs.
+        blob = (
+            "a(){return this.http.get(`${this.hostServer}/rest/products/search?q=${t}`)}"
+            "b(){return this.http.get(`${h}/rest/basket/${id}/checkout`)}"
+            "c(){return this.http.post(this.hostServer+`/api/Products`,e)}"
+            "d(){return this.http.get('/api/Users')}"
+        )
+        eps = self.js._extract_api_endpoints(blob)
+        # Template literal with a query param -> normalised, param preserved.
+        self.assertIn("/rest/products/search?q=1", eps)
+        # ${id} path interpolation -> concrete, requestable placeholder.
+        self.assertIn("/rest/basket/1/checkout", eps)
+        # Backtick concatenation and plain-quote forms both work.
+        self.assertIn("/api/Products", eps)
+        self.assertIn("/api/Users", eps)
+
+    def test_assets_and_non_api_paths_are_ignored(self):
+        blob = "x=`${h}/api/logo.png`; y='/home/about'; z=`${h}/assets/app.js`;"
+        eps = self.js._extract_api_endpoints(blob)
+        self.assertNotIn("/api/logo.png", eps)      # static asset under /api/
+        self.assertFalse(any("/home/about" in e for e in eps))  # no API prefix
+        self.assertFalse(any(e.endswith(".js") for e in eps))
+
+    def test_clean_js_path_normalises_interpolation(self):
+        self.assertEqual(
+            JSIntel._clean_js_path("/rest/basket/${id}/checkout"),
+            "/rest/basket/1/checkout",
+        )
+        # Trailing concatenation separators are trimmed.
+        self.assertEqual(
+            JSIntel._clean_js_path("/rest/continue-code/apply/"),
+            "/rest/continue-code/apply",
+        )

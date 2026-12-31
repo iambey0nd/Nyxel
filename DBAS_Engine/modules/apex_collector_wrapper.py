@@ -1,7 +1,7 @@
 import sys
 import os
 import asyncio
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "apex_collector"))
@@ -299,9 +299,28 @@ class ApexCollectorModule(BaseModule):
         crawled_pages = results if isinstance(results, list) else []
         if raw_api_eps:
             existing_urls = {p.get("url") for p in crawled_pages if isinstance(p, dict)}
+            js_param_endpoints = 0
             for api_url in raw_api_eps:
-                if api_url not in existing_urls:
-                    crawled_pages.append({"url": api_url, "loot": {}, "source": "js_api_discovery"})
+                # Endpoints discovered in JS bundles are usually relative paths
+                # (e.g. "/rest/products/search?q=1"); resolve them against the
+                # target so the testing modules can actually request them.
+                abs_url = urljoin(self.target, api_url)
+                if abs_url not in existing_urls:
+                    crawled_pages.append({"url": abs_url, "loot": {}, "source": "js_api_discovery"})
+                    existing_urls.add(abs_url)
+                    if "?" in abs_url:
+                        js_param_endpoints += 1
+
+            # A JS-discovered API endpoint carrying a query parameter is an
+            # injectable surface even though no crawlable <form>/<a> points at
+            # it. Count these toward pages_with_params so the recon filter does
+            # not skip SQLi/XSS/CmdI/SSTI on SPAs whose entire attack surface is
+            # fetch() calls — the exact case where a Juice Shop scan found
+            # nothing because every injection module was filtered out.
+            if js_param_endpoints:
+                computed_report_summary["pages_with_params"] = (
+                    computed_report_summary.get("pages_with_params", 0) + js_param_endpoints
+                )
 
         self.results = {
             # The actual list of crawled page dicts — the orchestrator wires

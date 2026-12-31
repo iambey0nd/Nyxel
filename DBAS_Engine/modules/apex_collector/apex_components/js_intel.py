@@ -36,11 +36,24 @@ class JSIntel:
         'jwt':               r'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}',
     }
 
+    # Matches API-ish paths wherever they appear in JS source, including inside
+    # backtick template literals such as `${this.host}/rest/products/search?q=${t}`.
+    # The old pattern required the path to sit directly inside '...' or "..."
+    # quotes, so it missed every route built with a template literal — which is
+    # how modern Angular/React bundles construct request URLs. We no longer
+    # anchor on a string delimiter: we locate the path by its known API prefix
+    # and consume path/query characters (and ${...} interpolations) until the
+    # enclosing string ends (a quote or backtick, none of which are in the class).
     API_ENDPOINT_PATTERN = re.compile(
-        r'["\'](?P<path>/(?:api|v\d+|graphql|auth|oauth|rest|gql|internal|admin)'
-        r'/[^\s"\'<>]{2,80})["\']',
+        r'/(?:api|rest|graphql|gql|oauth|auth|internal|admin|v\d+)'
+        r'/[A-Za-z0-9_\-./?=&%:${}]*',
         re.IGNORECASE
     )
+
+    # Trailing extensions that mean "static asset", not an API route.
+    _ASSET_EXTS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico',
+                   '.css', '.js', '.map', '.woff', '.woff2', '.ttf', '.eot',
+                   '.mp4', '.webm', '.pdf')
 
     def __init__(self, base_url: str, fetched_cache: set = None):
         self.base_url  = base_url
@@ -103,35 +116,65 @@ class JSIntel:
     #  JS FETCHING
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    async def _fetch_one(url: str, impersonate) -> str:
+        kwargs = {"impersonate": impersonate} if impersonate else {}
+        async with AsyncSession(**kwargs) as session:
+            response = await session.get(url, timeout=15)
+            if response.status_code == 200:
+                content = response.text or ''
+                return content[:JS_SIZE_LIMIT] if len(content) > JS_SIZE_LIMIT else content
+        return ''
+
     async def _fetch_js(self, url: str) -> str:
         if url in self._fetched:
             return ''
         self._fetched.add(url)
 
         async with self.semaphore:
-            try:
-                async with AsyncSession(impersonate="chrome120") as session:
-                    response = await session.get(url, timeout=15)
-                    if response.status_code == 200:
-                        content = response.text
-                        if len(content) > JS_SIZE_LIMIT:
-                            return content[:JS_SIZE_LIMIT]  # Truncate huge files
+            # Try with browser impersonation first (it can help past some
+            # WAFs/CDNs), then fall back to a plain request. Some servers —
+            # notably local Node dev servers — reject curl_cffi's impersonated
+            # TLS/HTTP2 handshake with an empty reply (curl error 52), which
+            # previously made JS analysis silently fetch nothing and so report
+            # zero API endpoints no matter how good the extraction was.
+            for impersonate in ("chrome120", None):
+                try:
+                    content = await self._fetch_one(url, impersonate)
+                    if content:
                         return content
-            except Exception:
-                pass
+                except Exception:
+                    continue
         return ''
 
     # ------------------------------------------------------------------ #
     #  EXTRACTION
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _clean_js_path(raw: str) -> str:
+        """Normalise a raw path token pulled from JS source into a requestable path.
+
+        - Replaces ${...} template interpolations with a concrete placeholder so
+          `/rest/basket/${id}/checkout` becomes a requestable `/rest/basket/1/checkout`.
+        - Cuts off at any string delimiter that leaked into the match.
+        - Trims trailing separators left dangling by string concatenation, e.g.
+          `this.host + '/rest/continue-code/apply/' + code`.
+        """
+        p = re.sub(r'\$\{[^}]*\}', '1', raw)
+        for delim in ('`', '"', "'"):
+            p = p.split(delim)[0]
+        return p.rstrip('/?&=.')
+
     def _extract_api_endpoints(self, blob: str) -> list:
         matches = set()
         for m in self.API_ENDPOINT_PATTERN.finditer(blob):
-            path = m.group('path')
-            # Filter out obvious non-endpoints
-            if not any(ext in path for ext in ['.png', '.jpg', '.css', '.woff']):
-                matches.add(path)
+            path = self._clean_js_path(m.group(0))
+            if len(path) < 6:
+                continue  # too short to be a real route (e.g. a bare "/api/")
+            if any(path.lower().endswith(ext) for ext in self._ASSET_EXTS):
+                continue
+            matches.add(path)
         return sorted(matches)
 
     def _extract_secrets(self, blob: str) -> list:
