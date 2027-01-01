@@ -224,8 +224,14 @@ class SmugglingTesterModule(BaseModule):
                     f"that a conflicting Content-Length/Transfer-Encoding declaration promised but never "
                     f"arrived. This is a SIGNAL requiring manual confirmation (e.g. with Burp's HTTP "
                     f"Request Smuggler), not an auto-confirmed vulnerability — network jitter or a "
-                    f"genuinely slow endpoint can also produce a delay.",
-                    severity="High"
+                    f"genuinely slow endpoint can also produce a delay (a server simply waiting out its "
+                    f"request-body timeout, as Apache/nginx commonly do, yields exactly this signature).",
+                    # Medium, not High: this is an unconfirmed timing-only signal
+                    # (confidence HEURISTIC) that the module deliberately does NOT
+                    # mark vulnerable=True. A plain server body-read timeout is a
+                    # common false positive, so it must not carry the same severity
+                    # as a confirmed desync — it's a "worth manually verifying" lead.
+                    severity="Medium"
                 )
 
         if flagged:

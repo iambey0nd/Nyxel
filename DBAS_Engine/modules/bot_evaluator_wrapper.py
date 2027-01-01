@@ -132,13 +132,35 @@ if __name__ == "__main__":
         # derive it from humanized_evasion_rate_pct (see _evasion_rating()).
         evasion_rating = _evasion_rating(res_dict)
         res_dict["evasion_rating"] = evasion_rating
-        if evasion_rating in ("High", "Perfect"):
+        # A "headless bypass" is only a finding if there was a bot-defense to
+        # bypass. On a site with NO bot protection at all, a "Perfect" evasion
+        # rating just means our browser loaded a page that never tries to block
+        # anyone — reporting that as a Medium vuln (and recommending CAPTCHAs to
+        # a site that challenges no one) was a recurring false positive. Require
+        # real evidence the target actually runs a challenge/block layer.
+        had_protection = bool(
+            (res_dict.get("protections_detected") or [])
+            or (res_dict.get("captcha_types_seen") or [])
+            or (res_dict.get("js_challenge_types_seen") or [])
+            or (res_dict.get("correctly_blocked", 0) or 0) > 0
+        )
+        if evasion_rating in ("High", "Perfect") and had_protection:
             req_data = {
                 "url": self.target,
                 "method": "GET",
                 "headers": {"User-Agent": "Playwright/Chrome-Evasion"}
             }
-            self.log_poc_event("Playwright_Headless_Bypass", req_data, f"Evasion Rating: {evasion_rating}")
+            self.log_poc_event(
+                "Playwright_Headless_Bypass", req_data,
+                f"Evasion Rating: {evasion_rating} — bypassed detected protection "
+                f"({', '.join(res_dict.get('protections_detected') or []) or 'challenge/block layer'})",
+            )
+        elif evasion_rating in ("High", "Perfect"):
+            # High evasion but nothing to evade — record as a note, not a finding.
+            res_dict["evasion_note"] = (
+                "High headless-evasion rating, but no bot-protection/challenge layer was "
+                "detected on the target, so there was nothing to bypass — not reported as a finding."
+            )
 
         self.results = res_dict
         return self.results

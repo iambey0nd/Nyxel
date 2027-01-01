@@ -2944,3 +2944,54 @@ class TestCrawlBudgetPrioritization(unittest.TestCase):
         self.assertLess(lfi, xss, "an injectable ?page= surface should outrank a plain app page")
         self.assertLess(xss, instr, "a vuln app page must be crawled before a doc-nav page")
         self.assertLess(xss, about, "a vuln app page must be crawled before an about page")
+
+
+class TestRateLimitTargetWorthiness(unittest.TestCase):
+    """API Abuse must not report 'no rate limiting' after hammering the bare
+    static homepage — a homepage is meant to serve repeated GETs. The finding
+    is only meaningful on an auth/API/action endpoint. (Recurring FP: 'Status
+    200 after 51 requests' against a site's homepage root.)"""
+
+    def _worthy(self, target):
+        from modules.api_abuse_tester import APIAbuseTesterModule
+        m = APIAbuseTesterModule.__new__(APIAbuseTesterModule)
+        m.target = target
+        return m._is_rate_limit_worthy_target()
+
+    def test_bare_homepage_is_not_worthy(self):
+        for u in ("http://localhost:3001", "http://localhost:3001/", "https://site.test"):
+            self.assertFalse(self._worthy(u), f"{u} homepage root is not a rate-limit target")
+
+    def test_endpoints_are_worthy(self):
+        for u in ("http://h/rest/user/login", "http://h/api/search?q=1",
+                  "http://h/account", "http://h/checkout", "http://h/x?id=1"):
+            self.assertTrue(self._worthy(u), f"{u} should be a meaningful rate-limit target")
+
+
+class TestLoginDiscoverySpecificity(unittest.TestCase):
+    """discover_login_target matched a bare 'login' substring (picking
+    /rest/saveLoginIp — which authenticates nothing — as 'the login page',
+    then brute-forced it) and treated any form as a login form. It must
+    require a login-shaped URL SEGMENT or a form that carries a password."""
+
+    def _mod(self):
+        import os, sys
+        base_dir = os.path.dirname(os.path.dirname(__file__))
+        if base_dir not in sys.path:
+            sys.path.insert(0, base_dir)
+        from modules import base
+        return base
+
+    def test_login_url_segment_excludes_glued_substrings(self):
+        seg = self._mod()._LOGIN_URL_SEGMENT
+        for good in ("/login", "/users/login", "/auth/login", "/rest/user/login", "/sign-in"):
+            self.assertTrue(seg.search(good), f"{good} should be recognized as a login URL")
+        for bad in ("/rest/saveLoginIp", "/loginHistory", "/rest/continue-code", "/catalogue"):
+            self.assertFalse(seg.search(bad), f"{bad} must NOT be treated as a login URL")
+
+    def test_password_field_required_for_form_login(self):
+        f = self._mod()._form_has_password_field
+        self.assertTrue(f({"fields": [{"name": "user"}, {"name": "password", "type": "password"}]}))
+        self.assertTrue(f({"classified_type": "login", "fields": []}))
+        self.assertFalse(f({"fields": [{"name": "q", "type": "text"}]}),
+                         "a search box is not a login form")

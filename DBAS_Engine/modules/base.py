@@ -6,6 +6,28 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
+# "login"/"signin"/"auth" as a path SEGMENT, not a bare substring — so
+# /login, /users/login, /auth/login match but /rest/saveLoginIp and
+# /loginHistory (where the word is glued mid-identifier) do not.
+_LOGIN_URL_SEGMENT = re.compile(r'(^|[/._-])(log[-_]?in|sign[-_]?in|auth)([/._?-]|$)', re.I)
+
+
+def _form_has_password_field(form: dict) -> bool:
+    """True if a discovered form actually carries a password input (or is
+    classified as a login form) — i.e. it authenticates, rather than being
+    any old form (search box, newsletter signup) on a page."""
+    if not isinstance(form, dict):
+        return False
+    if str(form.get("classified_type") or form.get("form_type") or "").lower() == "login":
+        return True
+    for fld in form.get("fields") or []:
+        if not isinstance(fld, dict):
+            continue
+        blob = " ".join(str(fld.get(k) or "").lower() for k in ("type", "classified_type", "name", "id"))
+        if "password" in blob or "passwd" in blob or "pwd" in blob:
+            return True
+    return False
+
 # Coverage lists are capped so a crawl-heavy module can't bloat the report.
 _COVERAGE_ENDPOINT_CAP = 300
 
@@ -324,7 +346,17 @@ class BaseModule(ABC):
                 # also looks login-shaped; a real crawled HTML form
                 # (openapi_imported not set) is still trusted on its own.
                 has_real_form_signal = forms and not item.get("openapi_imported")
-                if has_real_form_signal or "login" in url.lower() or "signin" in url.lower():
+                # A page is a login surface only if a real form on it actually
+                # carries a password field (any form on the page was treating,
+                # e.g., a search box as a login), OR the URL path is login-shaped
+                # as a SEGMENT. A bare "login" substring matched non-auth
+                # endpoints like /rest/saveLoginIp and /rest/continue-code
+                # (confirmed false positive: Fairness Tester brute-forced
+                # /rest/saveLoginIp, which just records an IP and authenticates
+                # nothing), so require a segment boundary, not a substring.
+                form_is_login = has_real_form_signal and any(_form_has_password_field(f) for f in forms)
+                url_is_login = bool(_LOGIN_URL_SEGMENT.search(urlparse(url).path))
+                if form_is_login or url_is_login:
                     target_login_url = url
                     found = True
                     break

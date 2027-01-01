@@ -33,6 +33,36 @@ class APIAbuseTesterModule(BaseModule):
         self.volume = self.config.get("api_abuse_volume", 100)
         self.concurrency = self.config.get("api_abuse_concurrency", 10)
 
+    # Keywords that mark an endpoint as one a site is expected to rate-limit
+    # (auth, state-changing, or an API surface). Absence of throttling on a
+    # plain static homepage GET is not a finding — a homepage is meant to be
+    # served to repeated requests — so the Rate_Limit_Bypass finding is only
+    # emitted when the tested target actually looks like such an endpoint.
+    _RL_WORTHY_KEYWORDS = (
+        "login", "signin", "sign-in", "auth", "token", "otp", "register",
+        "signup", "password", "reset", "forgot", "api", "rest", "graphql",
+        "search", "query", "checkout", "cart", "order", "pay", "upload",
+        "/rest/", "/api/", "admin",
+    )
+
+    def _is_rate_limit_worthy_target(self) -> bool:
+        """True when self.target is a specific endpoint a site should throttle,
+        not the bare static homepage. A homepage root (path '/' or empty, no
+        query, no auth/API keyword) is excluded so we don't report 'no rate
+        limiting' for serving a homepage repeatedly."""
+        from urllib.parse import urlparse
+        try:
+            p = urlparse(self.target)
+        except Exception:
+            return False
+        path = (p.path or "/").rstrip("/")
+        low = self.target.lower()
+        if any(kw in low for kw in self._RL_WORTHY_KEYWORDS):
+            return True
+        if p.query:                      # a parameterised endpoint, not the bare root
+            return True
+        return bool(path)                # any path beyond the bare origin/root
+
     def _make_request(self, url, method='GET', timeout=3):
         try:
             resp = self.session.request(
@@ -174,6 +204,21 @@ class APIAbuseTesterModule(BaseModule):
                 f"API Abuse Tester: the rate-limiting test was inconclusive, because the target "
                 f"already answered light, normal traffic with {baseline_dist} before the burst "
                 f"test began (often a CDN or bot-protection layer challenging the scanner)."
+            )
+        elif not throttle_signal and not self._is_rate_limit_worthy_target():
+            # Throttling is absent, but the only thing we tested is the bare
+            # static homepage — serving that to repeated requests is expected,
+            # not an API-abuse vulnerability. Record it as a note, not a
+            # Medium finding (this was a recurring false positive: "Status 200
+            # after 51 requests" against a site's homepage root).
+            self.results["vulnerability"] = (
+                "No rate limiting seen, but only the homepage root was available to test — "
+                "not a meaningful rate-limit target, so not reported as a finding."
+            )
+            self.results["scan_caveat"] = (
+                "API Abuse Tester: rate limiting was only exercised against the target's homepage "
+                "root, where absence of throttling isn't a vulnerability. Point the scan at an "
+                "auth/API endpoint (login, /api/…, search) to meaningfully test rate limiting."
             )
         elif not throttle_signal:
             self.results["vulnerability"] = "No Rate Limiting Enforced (no 429/403/503 or connection drops seen)."
