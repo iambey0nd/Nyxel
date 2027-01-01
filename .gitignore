@@ -69,3 +69,9 @@ DBAS_Engine/audit_log/
 # DBAS launcher's local secrets/cache -- never commit
 .dbas_secrets.env
 .dbas_cache/
+
+# Internal / personal — deliberately NOT part of the open-source product
+/AUDIT.md
+/CASE_STUDY.md
+/docs/INTERVIEW_CHEATSHEET.md
+/DBAS_FRONTEND_DEMO/
