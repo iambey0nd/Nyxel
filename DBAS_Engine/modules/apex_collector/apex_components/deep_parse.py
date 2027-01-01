@@ -2,7 +2,7 @@ from __future__ import annotations
 import re
 import json
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin, urlparse, urlunparse
+from urllib.parse import urljoin, urlparse, urlunparse, parse_qsl, urlencode
 
 from apex_components.contact_intel import ContactIntel
 from apex_components.form_intel import FormIntel
@@ -259,6 +259,15 @@ class DeepParse:
     #  LINKS
     # ------------------------------------------------------------------ #
 
+    # Pure-tracking query params carry no server-side behaviour — dropped so
+    # they neither create injectable-looking noise nor fragment the crawl
+    # budget across otherwise-identical URLs.
+    _TRACKING_PARAMS = {
+        'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+        'fbclid', 'gclid', 'gclsrc', 'dclid', 'msclkid', 'mc_cid', 'mc_eid',
+        '_ga', 'igshid', 'yclid', '_hsenc', '_hsmi',
+    }
+
     def _get_links(self, soup, base_url: str) -> dict:
         links = {'internal': [], 'external': [], 'high_value': []}
         domain = urlparse(base_url).netloc
@@ -267,6 +276,15 @@ class DeepParse:
             'contact', 'about', 'team', 'staff', 'api',
             'register', 'signup', 'account', 'wp-admin', 'wp-login',
         ]
+        # Internal links are de-duped by (path, parameter-name-set), not by
+        # full URL: the query string is KEPT (it's the injectable surface every
+        # DAST module needs — stripping it meant a plainly-linked /view?id=5
+        # lost its `id` param and was never injection-tested), but only ONE
+        # representative URL per distinct parameter signature is kept, since a
+        # scanner only needs one example to test those params and keeping every
+        # value (pagination, sort, filter permutations) would blow the crawl
+        # budget.
+        seen_internal_sigs = set()
         for a in soup.find_all('a', href=True):
             href = a['href'].split('#')[0].strip()
             if not href or href.startswith(('mailto:', 'tel:', 'javascript:', 'data:')):
@@ -275,16 +293,25 @@ class DeepParse:
             parsed   = urlparse(full_url)
             if not parsed.scheme.startswith('http'):
                 continue
-            clean = urlunparse((parsed.scheme, parsed.netloc, parsed.path.rstrip('/'), '', '', ''))
+            path = parsed.path.rstrip('/')
             if domain in parsed.netloc:
+                kept = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                        if k.lower() not in self._TRACKING_PARAMS]
+                clean = urlunparse((parsed.scheme, parsed.netloc, path, '', urlencode(kept), ''))
+                sig = (path, tuple(sorted(k for k, _ in kept)))
+                if sig in seen_internal_sigs:
+                    continue
+                seen_internal_sigs.add(sig)
                 links['internal'].append(clean)
                 if any(kw in clean.lower() for kw in high_value_keywords):
                     links['high_value'].append(clean)
             else:
+                clean = urlunparse((parsed.scheme, parsed.netloc, path, '', '', ''))
                 links['external'].append(clean)
-        links['internal']   = list(set(links['internal']))
-        links['external']   = list(set(links['external']))
-        links['high_value'] = list(set(links['high_value']))
+        # internal/high_value are already de-duped by signature above; external
+        # carries no query so a plain set() dedup is fine.
+        links['external']   = list(dict.fromkeys(links['external']))
+        links['high_value'] = list(dict.fromkeys(links['high_value']))
         return links
 
     # ------------------------------------------------------------------ #

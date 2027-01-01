@@ -585,6 +585,34 @@ class VulnHandler(http.server.BaseHTTPRequestHandler):
                        headers={"Set-Cookie": f"smallrangesession={val}; Path=/"})
             return
 
+        if parsed.path in ("/sqli/login", "/sqli/login_safe"):
+            # JSON login endpoint (the SPA/API shape: no URL param, no <form>).
+            # Simulates a naive backend query:
+            #   SELECT * FROM users WHERE email='<email>' AND password='<pwd>'
+            # On /sqli/login the identifier is concatenated unsanitised, so an
+            # injected tautology that closes the quote authenticates without a
+            # valid password -- the auth-bypass class _test_json_auth_bypass
+            # targets. /sqli/login_safe checks credentials literally, so the
+            # same injection does nothing (the regression's negative control).
+            try:
+                body = _json.loads(raw_body)
+            except Exception:
+                body = {k: v[0] for k, v in form.items()}
+            email = str(body.get("email", ""))
+            pwd = str(body.get("password", ""))
+            valid = (email == "admin@example.com" and pwd == VALID_PASS)
+            injected = parsed.path == "/sqli/login" and "'" in email and bool(
+                _re.search(r"or\s+1=1", email, _re.I)
+                or _re.search(r"or\s+\(*'1'='1", email, _re.I)
+            )
+            if valid or injected:
+                self._send(200, _json.dumps({"authentication": {"token": "eyJhbGciOi.FAKE.JWT"}}),
+                           headers={"Content-Type": "application/json"})
+            else:
+                self._send(401, _json.dumps({"error": "Invalid email or password."}),
+                           headers={"Content-Type": "application/json"})
+            return
+
         self._send(404, "<html><body>Not Found</body></html>")
 
 

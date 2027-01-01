@@ -146,14 +146,15 @@ class IDORTesterModule(BaseModule):
                     anon_also_succeeds = False
 
                 if anon_also_succeeds:
-                    findings.append({
-                        "endpoint": resource_path,
-                        "accessible_ids": successful_ids,
-                        "total_tested": len(test_ids),
-                        "responses": responses,
-                        "vulnerability": "Resource not gated by identity at all (anonymous access also succeeds) "
-                                         "— sequential access alone isn't evidence of an authorization bypass here",
-                    })
+                    # Not an IDOR: a plain anonymous request gets the same
+                    # access, so this is public content, not a broken
+                    # authorization check. Return WITHOUT recording a finding —
+                    # appending an informational "not vulnerable" entry here
+                    # still counted toward the module's finding total and
+                    # flipped results["vulnerable"] = True (and the report's
+                    # "access control audits completed with findings" summary),
+                    # even though no PoC was ever logged. A non-finding must not
+                    # inflate the result.
                     return findings
 
                 finding = {

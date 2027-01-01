@@ -2738,3 +2738,115 @@ class TestJSRouteExtraction(unittest.TestCase):
             JSIntel._clean_js_path("/rest/continue-code/apply/"),
             "/rest/continue-code/apply",
         )
+
+
+class TestSQLiPayloadCoverage(unittest.TestCase):
+    """A1 — error/boolean payloads cover parenthesis/context breakout, and no
+    error-based payload is destructive (this module's read-only contract)."""
+
+    def test_parenthesis_breakout_payloads_present(self):
+        from modules.sqli_scanner import ERROR_PAYLOADS, BOOLEAN_PAIRS
+        self.assertIn("')", ERROR_PAYLOADS)
+        self.assertIn("'))", ERROR_PAYLOADS)
+        self.assertTrue(
+            any(true_p.startswith("')") or true_p.startswith("'))") for true_p, _ in BOOLEAN_PAIRS),
+            "boolean pairs must include a parenthesis-context variant",
+        )
+
+    def test_error_payloads_are_non_destructive(self):
+        from modules.sqli_scanner import ERROR_PAYLOADS
+        for p in ERROR_PAYLOADS:
+            self.assertNotIn(";", p, f"stacked query (possible data modification) in ERROR_PAYLOADS: {p!r}")
+            self.assertNotIn("drop", p.lower(), f"destructive keyword in ERROR_PAYLOADS: {p!r}")
+            self.assertNotIn("delete", p.lower(), f"destructive keyword in ERROR_PAYLOADS: {p!r}")
+
+
+class TestJSONAuthBypassSQLi(unittest.TestCase):
+    """A2 — SQLi authentication bypass on a JSON login endpoint, detected by an
+    auth-state transition (benign refused, injected granted)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server, cls.base = start_vuln_app()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def _run(self, path):
+        mod = SQLiScannerModule(self.base + path, {})
+        try:
+            return mod, mod._test_json_auth_bypass(self.base + path)
+        finally:
+            mod.session.close()
+
+    def test_bypass_detected_on_vulnerable_json_login(self):
+        mod, findings = self._run("/sqli/login")
+        self.assertTrue(findings, "expected an auth-bypass finding on the vulnerable JSON login")
+        self.assertEqual(findings[0]["type"], "json_auth_bypass")
+        self.assertTrue(
+            any(e["name"] == "SQL_Injection" for e in mod.poc_events),
+            "a Critical SQL_Injection PoC event should be logged",
+        )
+
+    def test_parameterized_json_login_is_not_flagged(self):
+        _, findings = self._run("/sqli/login_safe")
+        self.assertEqual(findings, [], "a parameterized login must not be reported as bypassed")
+
+    def test_non_login_path_is_skipped(self):
+        _, findings = self._run("/search")
+        self.assertEqual(findings, [], "non-login paths are not auth-bypass targets")
+
+    def test_auth_signal_detection(self):
+        f = SQLiScannerModule._looks_authenticated
+        self.assertTrue(f(200, '{"authentication":{"token":"x"}}', ""))
+        self.assertTrue(f(200, "{}", "session=abc123; Path=/"))
+        self.assertFalse(f(401, '{"error":"invalid"}', ""))
+        self.assertFalse(f(200, "<html>welcome</html>", ""))
+
+
+class TestReconSurfaceApiInjectable(unittest.TestCase):
+    """A5 — discovered API endpoints count as injectable surface, so injection
+    modules aren't filtered out on a JSON-only SPA."""
+
+    def test_api_endpoints_enable_injection_modules(self):
+        from core.orchestrator import NyxelEngine
+        recon = {"report_summary": {"api_endpoints": 3, "pages_with_params": 0, "forms_found": 0}}
+        surface = NyxelEngine._build_recon_surface(recon, 5, 1)
+        self.assertTrue(surface["has_injectable_inputs"])
+        self.assertTrue(surface["has_api_endpoints"])
+
+    def test_empty_surface_still_filters(self):
+        from core.orchestrator import NyxelEngine
+        recon = {"report_summary": {"api_endpoints": 0, "pages_with_params": 0, "forms_found": 0}}
+        surface = NyxelEngine._build_recon_surface(recon, 5, 1)
+        self.assertFalse(surface["has_injectable_inputs"])
+        self.assertFalse(surface["has_api_endpoints"])
+
+
+class TestLinkQueryPreservation(unittest.TestCase):
+    """A4 — internal links keep their query params (the injectable surface),
+    de-dup by parameter-name-set, and drop pure-tracking params."""
+
+    def _links(self, html):
+        from apex_components.deep_parse import DeepParse
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html, "lxml")
+        return DeepParse()._get_links(soup, "http://target.test/")
+
+    def test_query_params_are_preserved(self):
+        links = self._links('<a href="/view?id=5">x</a>')
+        self.assertTrue(any("id=5" in u for u in links["internal"]),
+                        "a linked ?id= param must survive into the crawl surface")
+
+    def test_param_name_set_is_deduped(self):
+        links = self._links('<a href="/view?id=5">a</a><a href="/view?id=6">b</a>')
+        view_links = [u for u in links["internal"] if "/view" in u]
+        self.assertEqual(len(view_links), 1,
+                         "same (path, param-names) should keep only one representative URL")
+
+    def test_tracking_params_are_dropped(self):
+        links = self._links('<a href="/p?utm_source=x&utm_medium=y">x</a>')
+        self.assertTrue(links["internal"], "link should still be kept")
+        self.assertFalse(any("utm_" in u for u in links["internal"]),
+                         "pure-tracking params should be stripped")

@@ -251,7 +251,16 @@ class NyxelEngine:
         api_endpoints     = report_summary.get("api_endpoints", 0)
         redirect_links    = report_summary.get("redirect_links", 0)
 
-        if pages_with_params > 0 or forms_found > 0:
+        # An API endpoint is injectable surface in its own right: it takes a
+        # JSON body and/or path/query parameters that SQLi/XSS/CmdI/SSTI should
+        # test (e.g. an SPA whose only surface is fetch() calls to JSON
+        # endpoints — a login endpoint that concatenates its identifier into an
+        # auth query has no URL param or <form>, but is exactly where an
+        # auth-bypass SQLi lives). Without counting api_endpoints here, a
+        # JSON-only app left pages_with_params/forms_found at 0 and had every
+        # injection module filtered out before it could run — the Juice Shop
+        # "found nothing" case.
+        if pages_with_params > 0 or forms_found > 0 or api_endpoints > 0:
             surface["has_injectable_inputs"] = True
         if api_endpoints > 0 or pages_with_params > 0:
             surface["has_api_endpoints"] = True
