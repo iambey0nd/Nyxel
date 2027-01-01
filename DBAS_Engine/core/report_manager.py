@@ -1541,20 +1541,15 @@ class ReportManager:
             canvas.setFont('Helvetica', 8)
             canvas.setFillColor(colors.HexColor('#64748b'))
             
-            # Centralized header logo on every page (stretched to fit printable width)
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            logo_path = None
-            for cand in [
-                os.path.abspath("PPT-HEADER.png"),
-                os.path.join(current_dir, "PPT-HEADER.png"),
-                os.path.join(current_dir, "..", "PPT-HEADER.png"),
-                os.path.join(current_dir, "..", "..", "PPT-HEADER.png"),
-            ]:
-                if os.path.exists(cand):
-                    logo_path = cand
-                    break
-            if logo_path and os.path.exists(logo_path):
-                canvas.drawImage(logo_path, 54, 792 - 76, width=504, height=70, mask='auto')
+            # Product wordmark header on every page. (Previously embedded
+            # PPT-HEADER.png — a college/letterhead banner that does not belong
+            # on a shipped product's reports.)
+            canvas.setFont('Helvetica-Bold', 15)
+            canvas.setFillColor(colors.HexColor('#7c3aed'))
+            canvas.drawString(54, 792 - 58, "NYXEL")
+            canvas.setFont('Helvetica', 7.5)
+            canvas.setFillColor(colors.HexColor('#64748b'))
+            canvas.drawString(118, 792 - 57, "AI-Augmented Vulnerability Assessment & Penetration Testing")
             
             # Separator line on pages > 1
             if doc.page > 1:
@@ -1929,20 +1924,15 @@ class ReportManager:
             canvas.setFont('Helvetica', 8)
             canvas.setFillColor(colors.HexColor('#64748b'))
             
-            # Centralized header logo on every page (stretched to fit printable width)
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            logo_path = None
-            for cand in [
-                os.path.abspath("PPT-HEADER.png"),
-                os.path.join(current_dir, "PPT-HEADER.png"),
-                os.path.join(current_dir, "..", "PPT-HEADER.png"),
-                os.path.join(current_dir, "..", "..", "PPT-HEADER.png"),
-            ]:
-                if os.path.exists(cand):
-                    logo_path = cand
-                    break
-            if logo_path and os.path.exists(logo_path):
-                canvas.drawImage(logo_path, 54, 792 - 76, width=504, height=70, mask='auto')
+            # Product wordmark header on every page. (Previously embedded
+            # PPT-HEADER.png — a college/letterhead banner that does not belong
+            # on a shipped product's reports.)
+            canvas.setFont('Helvetica-Bold', 15)
+            canvas.setFillColor(colors.HexColor('#7c3aed'))
+            canvas.drawString(54, 792 - 58, "NYXEL")
+            canvas.setFont('Helvetica', 7.5)
+            canvas.setFillColor(colors.HexColor('#64748b'))
+            canvas.drawString(118, 792 - 57, "AI-Augmented Vulnerability Assessment & Penetration Testing")
             
             # Separator line on pages > 1
             if doc.page > 1:
@@ -2144,20 +2134,15 @@ class ReportManager:
             canvas.setFont('Helvetica', 8)
             canvas.setFillColor(colors.HexColor('#64748b'))
             
-            # Centralized header logo on every page
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            logo_path = None
-            for cand in [
-                os.path.abspath("PPT-HEADER.png"),
-                os.path.join(current_dir, "PPT-HEADER.png"),
-                os.path.join(current_dir, "..", "PPT-HEADER.png"),
-                os.path.join(current_dir, "..", "..", "PPT-HEADER.png"),
-            ]:
-                if os.path.exists(cand):
-                    logo_path = cand
-                    break
-            if logo_path and os.path.exists(logo_path):
-                canvas.drawImage(logo_path, 54, 792 - 76, width=504, height=70, mask='auto')
+            # Product wordmark header on every page. (Previously embedded
+            # PPT-HEADER.png — a college/letterhead banner that does not belong
+            # on a shipped product's reports.)
+            canvas.setFont('Helvetica-Bold', 15)
+            canvas.setFillColor(colors.HexColor('#7c3aed'))
+            canvas.drawString(54, 792 - 58, "NYXEL")
+            canvas.setFont('Helvetica', 7.5)
+            canvas.setFillColor(colors.HexColor('#64748b'))
+            canvas.drawString(118, 792 - 57, "AI-Augmented Vulnerability Assessment & Penetration Testing")
             
             # Separator line on pages > 1
             if doc.page > 1:
