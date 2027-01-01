@@ -1333,7 +1333,7 @@ class TestReportDisplayTarget(unittest.TestCase):
     """
 
     RAW_TARGET = "/Users/test/DBAS_Engine/uploads/fake-uuid/codebase"
-    FRIENDLY_NAME = "jaimilshah/some-repo@main"
+    FRIENDLY_NAME = "octocat/some-repo@main"
 
     def _all_pocs(self):
         return {
@@ -1415,7 +1415,7 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
         state = server_module.ScanState(scan_id)
         state.status = "running"
         state.target = "/Users/test/DBAS_Engine/uploads/fake-uuid/codebase"
-        state.codebase_filename = "jaimilshah/some-repo@main"
+        state.codebase_filename = "octocat/some-repo@main"
         state.workspace_id = self.ws_id
         server_module.scans[scan_id] = state
         try:
@@ -1423,7 +1423,7 @@ class TestLiveScanDisplayTarget(unittest.TestCase):
             r = client.get(f"/api/scan/status?scan_id={scan_id}", headers={"X-API-Key": "regression-test-key"})
             self.assertEqual(r.status_code, 200)
             body = r.json()
-            self.assertEqual(body["codebase_filename"], "jaimilshah/some-repo@main")
+            self.assertEqual(body["codebase_filename"], "octocat/some-repo@main")
             self.assertEqual(body["target"], state.target)
         finally:
             del server_module.scans[scan_id]
