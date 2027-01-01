@@ -1,0 +1,9 @@
+# Adds a "Sponsor" button to the GitHub repo.
+# To activate: enable GitHub Sponsors at https://github.com/sponsors, then
+# make sure the username below is your GitHub handle (replace if different).
+github: [jaimilshah]
+
+# Optional — uncomment and fill in if you set these up:
+# ko_fi: your-ko-fi-name
+# buy_me_a_coffee: your-handle
+# custom: ["https://your-donation-link"]

@@ -112,6 +112,22 @@ Only scan systems you own or are explicitly authorized to test.
 
 ---
 
+## Project status & support
+
+Nyxel is **free and open-source**, and it's run as a community project — there is **no
+official paid/hosted service**. You run it yourself: the CLI needs nothing but Python, and
+the dashboard is a normal self-host (see Quick start above).
+
+The codebase *does* include an optional multi-tenant "hosted mode" (`NYXEL_MODE=saas`, with
+sign-ups, credits and payments) for anyone who wants to stand up their own internal or
+commercial instance — but it's entirely optional and **off by default**. If you enable it,
+configuring it safely (SMTP, payment keys, the legal pages in
+`DBAS_FRONTEND/src/lib/legalContent.ts`, and the deployment hardening in
+[OPERATIONS.md](OPERATIONS.md)) is your responsibility as the operator.
+
+If Nyxel is useful to you, consider **sponsoring** via the Sponsor button on the repo — it
+helps keep development going. Contributions (issues, PRs) are welcome too.
+
 ## License
 
 Nyxel is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see
