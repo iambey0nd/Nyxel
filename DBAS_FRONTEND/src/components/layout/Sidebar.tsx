@@ -7,7 +7,6 @@ import {
   ListChecks,
   GitPullRequest,
   Boxes,
-  Container,
   GitBranch,
   Globe,
   Radar,
@@ -17,7 +16,6 @@ import {
   Code2,
   Users,
   Settings,
-  Lock,
   LogOut,
   ShieldCheck,
   ChevronUp,
@@ -30,11 +28,10 @@ import { useAuth, useInvalidateAuth } from '../../lib/auth'
 import type { Role } from '../../lib/types'
 
 interface NavItem {
-  to?: string
+  to: string
   label: string
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>
   roles?: Role[]
-  locked?: boolean
   /** Shown only in hosted (SaaS) mode. */
   saasOnly?: boolean
   /** Shown only to hosted-mode operators. */
@@ -50,7 +47,6 @@ const GROUPS: NavItem[][] = [
   ],
   [
     { to: '/supply-chain', label: 'Supply Chain', icon: Boxes },
-    { label: 'Containers', icon: Container, locked: true },
   ],
   [
     { to: '/repositories', label: 'Repositories', icon: GitBranch },
@@ -107,34 +103,22 @@ export function Sidebar() {
           if (visible.length === 0) return null
           return (
             <div key={gi} className={cn('space-y-0.5', gi > 0 && 'border-t border-border pt-3')}>
-              {visible.map((item) =>
-                item.locked || !item.to ? (
-                  <div
-                    key={item.label}
-                    title="Coming soon"
-                    className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-text-muted/60"
-                  >
-                    <item.icon className="size-4" strokeWidth={1.75} />
-                    <span className="flex-1">{item.label}</span>
-                    <Lock className="size-3" strokeWidth={2} />
-                  </div>
-                ) : (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.to === '/dashboard'}
-                    className={({ isActive }) =>
-                      cn(
-                        'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors',
-                        isActive ? 'bg-surface-alt text-text' : 'text-text-secondary hover:bg-surface-alt hover:text-text'
-                      )
-                    }
-                  >
-                    <item.icon className="size-4" strokeWidth={1.75} />
-                    {item.label}
-                  </NavLink>
-                )
-              )}
+              {visible.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === '/dashboard'}
+                  className={({ isActive }) =>
+                    cn(
+                      'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors',
+                      isActive ? 'bg-surface-alt text-text' : 'text-text-secondary hover:bg-surface-alt hover:text-text'
+                    )
+                  }
+                >
+                  <item.icon className="size-4" strokeWidth={1.75} />
+                  {item.label}
+                </NavLink>
+              ))}
             </div>
           )
         })}

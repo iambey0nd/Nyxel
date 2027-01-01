@@ -66,8 +66,6 @@ export default function App() {
             <Route path="/asset-discovery" element={<ProtectedRoute><AssetDiscoveryPage /></ProtectedRoute>} />
             <Route path="/knowledge" element={<ProtectedRoute><KnowledgePage /></ProtectedRoute>} />
             <Route path="/integrations" element={<ProtectedRoute><IntegrationsPage /></ProtectedRoute>} />
-            {/* Containers: deliberately no route -- locked in the sidebar nav (see Sidebar.tsx)
-                while under review. ContainersPage.tsx still exists on disk, unwired. */}
             <Route path="/networks" element={<ProtectedRoute><NetworksPage /></ProtectedRoute>} />
             <Route path="/developers" element={<ProtectedRoute><DevelopersPage /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
