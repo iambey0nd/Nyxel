@@ -37,6 +37,19 @@ help until scans produce the expected results on known-vulnerable sites
 - **Crawl JavaScript-heavy sites better.** ember-table-site found only one
   page; single-page apps need route discovery from the JS bundle and
   in-page navigation.
+- **Brute-force modules should bail early when the login is unreachable.**
+  On OWASP Juice Shop, Credential Stuffer and Dictionary Attack ground through
+  their entire wordlist against `/rest/user/login` even though every single
+  request failed with "Empty reply from server" (the Node server rejects the
+  curl_cffi browser-impersonation client). With anti-lockout throttle sleeps
+  between attempts plus Selenium (~10-15s/attempt for Dictionary Attack), this
+  turned into ~25 minutes of work that found nothing — the real detection
+  modules had finished in the first few minutes. Fix: if the first few login
+  fetches all fail to connect / return empty replies (not just "wrong
+  password"), abort the wordlist run and report the endpoint as unreachable by
+  the HTTP client, rather than retrying every pair. Ties into the known
+  curl_cffi-vs-Node empty-reply issue — reusing the crawler's real browser
+  context (which CAN reach the login) would fix the root cause for both.
 
 ## Product
 

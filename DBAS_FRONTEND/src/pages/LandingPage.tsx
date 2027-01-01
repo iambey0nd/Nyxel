@@ -69,7 +69,7 @@ export function LandingPage() {
         </div>
 
         <div className="mx-auto mt-12 max-w-4xl">
-          <BrowserFrame url="app.dbas.security/dashboard">
+          <BrowserFrame url="app.nyxel.security/dashboard">
             <div className="grid grid-cols-3 gap-3">
               <MiniStat icon={<Sparkles className="size-3.5" />} label="Total Pentests" value="45" />
               <MiniStat icon={<Target className="size-3.5" />} label="Unique Targets" value="7" />
@@ -106,7 +106,7 @@ export function LandingPage() {
         </div>
 
         <div className="mx-auto mt-12 max-w-4xl">
-          <BrowserFrame url="app.dbas.security/scan/.../finding/0">
+          <BrowserFrame url="app.nyxel.security/scan/.../finding/0">
             <div className="flex flex-wrap items-center gap-2">
               <SeverityBadge severity="Critical" />
               <Badge tone="neutral">CWE-89</Badge>

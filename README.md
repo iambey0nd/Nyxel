@@ -1,126 +1,120 @@
-# Nyxel: AI-Augmented Vulnerability Assessment & Penetration Testing Platform
+# Nyxel — AI-Augmented Vulnerability Assessment & Penetration Testing
 
-Nyxel is a unified, enterprise-grade Application Security Testing (AST) platform. It combines static code analysis (SAST), software composition analysis (SCA) with auto-remediation, and dynamic web application vulnerability testing (DAST) with browser automation and WAF evasion capabilities.
+Nyxel is a unified application security scanner. In a single run it performs **static
+analysis (SAST)**, **software-composition analysis (SCA)**, and **dynamic testing of a
+running web app (DAST)** — and, rather than just pattern-matching, it tries to *confirm*
+each finding with evidence. Every reported vulnerability carries a proof-of-concept, a
+CVSS score, a CWE mapping, and a **confidence level** so a human can tell what is proven
+versus what is suggestive and needs manual review.
 
----
-
-## 🚀 Key Features
-
-### 1. Static Application Security Testing (SAST)
-*   **Taint Tracking**: Analyzes python codebases via high-fidelity Semgrep rules, tracing inputs down to unsafe system sinks.
-*   **Incremental Git-Diff Scans**: Scans only the modified lines of code inside a Git branch, completing audits in seconds for CI/CD PR integrations.
-*   **Native Secrets Scanner**: Detects AWS, Google API, Slack webhooks, and PEM private keys using assignment entropy calculations (Shannon entropy > 3.8) with built-in report proof-of-concept redaction.
-
-### 2. Software Composition (SCA) & Auto-Fix
-*   **Dependency Audits**: Audits packages against fallback and live CVE databases.
-*   **Auto-Remediation (`--sca-autofix`)**: Automatically edits package manifests (`requirements.txt`, `package.json`, `go.mod`) to upgrade vulnerable libraries to secure releases dynamically.
-
-### 3. Dynamic Application Security Testing (DAST)
-*   **Stealth Crawler**: Spawns humanized Playwright browsers to map dynamic routes, infinite-scroll lists, and login gates.
-*   **Dynamic Auth Flow (`--login-flow`)**: Automates username, password, and custom button-click login sequences using JSON selectors to extract and inject cookies globally.
-*   **API Spec Importer**: Automatically parses Swagger/OpenAPI specifications to scan target APIs directly.
-
-### 4. WAF Evasion & Throttling
-*   **Rate Limit Back-off**: Throttles HTTP execution automatically using exponential delays upon receiving HTTP `429` statuses.
-*   **Obfuscated Payloads**: Catches WAF block codes (HTTP `403`/`406`) and automatically retries using double-URL, hex, and HTML entity encodings.
+> **Design principle: confirm, don't guess.** Every test records the target's normal
+> response first, then only reports an issue when it can demonstrate the difference.
 
 ---
 
-## 🛠️ Installation & Setup
+## How it works
 
-### Prerequisites
-*   **Python 3.8+**
-*   **Node.js 24+** (for UI dashboard compilation)
-*   **Docker** (Docker Desktop or equivalent, running) — required for Nyxel's own auth database (user accounts, roles, invites). `./run_nyxel.sh` starts this Postgres container for you automatically via `docker-compose.dev.yml`; scan execution itself doesn't need it, only login/team management (see [OPERATIONS.md](OPERATIONS.md)).
+A scan runs as a short pipeline — **Permission → Explore → Decide → Attack → Prove**:
 
-### 1. Backend Engine Setup
-Clone the repository and run the setup scripts:
+1. **Permission** — Nyxel refuses to scan without authorization: a self-declared
+   justification, a cryptographically signed engagement file, or (in hosted mode) a
+   verified domain-ownership record. Internal/loopback and cloud-metadata targets are
+   blocked unless explicitly allowed for local testing.
+2. **Explore** — the *Apex Collector* crawler (a real Playwright browser + an HTTP driver)
+   maps the target: pages, forms, query parameters, API routes extracted from JavaScript
+   bundles, security headers and DNS. It stays on the authorized host and avoids logout
+   links during authenticated crawls.
+3. **Decide** — "intelligent mode" runs only the modules that have a surface to test
+   (no forms/params → injection modules are skipped, etc.).
+4. **Attack** — ~25 detection modules run real payloads in parallel, each with a timeout
+   so a single slow module can't stall the scan.
+5. **Prove** — each finding is scored (CVSS v3.1), proven (a replayable `curl` + script),
+   mapped to compliance frameworks and remediation, and — where applicable — **chained**
+   into higher-impact attack paths (e.g. *LFI + unrestricted upload → RCE*). An optional
+   LLM pass independently reviews each finding's evidence (it surfaces disagreement; it
+   never silently deletes a finding).
+
+## What it detects
+
+- **SAST** — Semgrep taint rules tracing user input to unsafe sinks, plus a secrets
+  scanner (entropy-based) with redaction in reports. Supports incremental Git-diff scans
+  for CI/PR use.
+- **SCA** — dependency CVE auditing against the OSV database with real CVSS lookup and
+  import-reachability; optional manifest auto-upgrade (`--sca-autofix`).
+- **DAST** — injection (SQLi, XSS, command injection, SSRF, LFI, IDOR, SSTI, NoSQL, LDAP,
+  XPath, XXE), auth & session (JWT, brute-force/lockout, session handling), and
+  configuration (CORS, security headers, open redirect, file upload, request smuggling).
+  Can import an OpenAPI/Swagger spec and authenticate via a login flow or session cookie.
+- **Network / Container** — optional nmap (risky exposed services) and Trivy (image CVEs).
+
+Resilience features (automatic rate-limit back-off on `429`, retry with alternate
+encodings on `403`/`406`) help a scan keep working against sites behind bot protection —
+see [OPERATIONS.md](OPERATIONS.md) for the allowlist-header approach to getting past
+CDN bot protection cleanly.
+
+---
+
+## Quick start
+
+### Option A — CLI only (simplest: no database, no accounts)
+
 ```bash
-# Create virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install dependencies
+git clone <your-repo-url> nyxel && cd nyxel
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-
-# Install Playwright browser engines
 playwright install chromium
+python DBAS_Engine/cli.py --target http://localhost:5000 \
+    --confirm-authorized "app I own / am authorized to test"
 ```
 
-### 2. Frontend Dashboard Setup
+A JSON report plus PDF (audit, PoC, remediation) are written to `DBAS_Engine/reports/`.
+Run `python DBAS_Engine/cli.py --help` for all flags (login flow, OpenAPI import, scan
+depth, AI validation, and more).
+
+### Option B — Full dashboard (team, accounts, scan history)
+
 ```bash
-cd DBAS_FRONTEND
-npm install
+# prerequisites: Python 3.8+, Node.js 24+, Docker
+pip install -r requirements.txt && playwright install chromium
+cd DBAS_FRONTEND && npm install && cd ..
+docker compose -f docker-compose.dev.yml up -d   # Nyxel's own auth database (Postgres)
+./run_nyxel.sh                                   # backend :8000 + dashboard :8443
 ```
+
+Open the dashboard; on first start the server prints a one-time **setup token** to the
+console — use it to create the first admin account. The database is only needed for
+login/team features; scan execution itself is not gated on it.
+
+### Optional external tools
+
+Install only if you want those modules (otherwise they report "skipped"):
+`nmap` (network scans), `trivy` (container scans), `nuclei` (community CVE templates,
+run `nuclei -update-templates` after install).
+
+Configuration (GitHub App for repo import, SMTP for emails, hosted-mode/billing) lives in
+environment variables — copy `DBAS_Engine/.env.example` to `DBAS_Engine/.env`. The full
+day-2 runbook (deployment, health checks, backups, security notes) is in
+[OPERATIONS.md](OPERATIONS.md).
 
 ---
 
-## 💻 How to Run
+## Accuracy & limitations
 
-### Option A: Local Interactive UI Dashboard
-You can easily launch the web-based administrative console using the automated startup script:
+Nyxel aims for high-signal, low-noise output, and its accuracy is benchmarked against
+deliberately-vulnerable targets (OWASP Juice Shop, DVWA). It is an **automated scanner,
+not a replacement for a human pentester** — some results are marked suggestive and call
+for manual confirmation (for example, timing-based request-smuggling signals). Known
+gaps and planned improvements are tracked honestly in
+[IMPROVEMENTS.md](IMPROVEMENTS.md) — notably crawl coverage on very large or heavily
+client-rendered single-page apps.
 
-```bash
-./run_nyxel.sh
-```
-*(Starts the backend on `http://127.0.0.1:8000` and the dashboard on `http://localhost:8443` — open the dashboard URL in your browser)*
-
-**Alternatively, for manual development mode** (with the auth database already running via `docker compose -f docker-compose.dev.yml up -d`):
-
-1.  **Start the Backend Daemon**:
-    ```bash
-    DBAS_ALLOW_INTERNAL_TARGETS=1 python DBAS_Engine/server.py
-    ```
-    *(Listens on all interfaces, port `8000`. `DBAS_ALLOW_INTERNAL_TARGETS=1` lets you scan apps on localhost/your LAN — never set it on a hosted server.)*
-
-2.  **Start the Frontend App**:
-    ```bash
-    cd DBAS_FRONTEND
-    npm run dev
-    ```
-    *(Accessible at `http://localhost:8443`)*
-
-### Option B: Command Line Interface (CLI)
-You can run scans directly from the terminal.
-
-#### 1. Codebase SAST Scan
-Scan a local directory for vulnerabilities and credentials:
-```bash
-python DBAS_Engine/cli.py --target /path/to/your/project
-```
-
-#### 2. Codebase Scan with Dependency Auto-Remediation
-Scan a codebase and automatically upgrade vulnerable packages in manifests:
-```bash
-python DBAS_Engine/cli.py --target /path/to/your/project --sca-autofix
-```
-
-#### 3. Dynamic DAST Web Scan
-Fuzz a live target website:
-```bash
-python DBAS_Engine/cli.py --target http://localhost:5000/test/sqli --max-pages 5
-```
-
-#### 4. DAST Web Scan with Authentication (Login Flow)
-Log in and scan session-protected pages using a login flow config file:
-```bash
-python DBAS_Engine/cli.py --target http://localhost:5000/login --login-flow login_config.json
-```
+Only scan systems you own or are explicitly authorized to test.
 
 ---
 
+## License
 
-## 🔒 Production Deployment Configuration
-
-Every API route requires a login session or an `X-API-Key` header. On first start, the server prints a one-time setup token to the console; the dashboard asks for it when you create the first (admin) account.
-
-Nyxel runs in one of two modes:
-
-- **Self-hosted** (default): one team. Teammates join by invite from the Team page.
-- **Hosted / SaaS** (`NYXEL_MODE=saas`): anyone can sign up and gets their own private workspace (scans, reports, domains and team are invisible to other workspaces). Email must be verified before scanning, and only verified public domains can be targeted. Configure SMTP (`NYXEL_SMTP_*`) so verification and password-reset emails are actually sent.
-
-Forgotten passwords can be reset from the sign-in page in both modes (without SMTP, the reset link is printed in the server console).
-
-Before exposing Nyxel beyond your own machine, read the deployment settings and security notes in **[OPERATIONS.md](OPERATIONS.md)** — in particular, do **not** set `DBAS_ALLOW_INTERNAL_TARGETS` on a hosted server, and never put `DBAS_API_KEY` into the frontend build.
-
-See **[OPERATIONS.md](OPERATIONS.md)** for the day-2 runbook: health checks, logs, backing up/restoring the auth database, and common failure modes.
+Nyxel is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see
+[LICENSE](LICENSE). You may self-host and modify it freely; if you run a modified version
+as a network service, the AGPL requires you to make your modified source available to its
+users.
