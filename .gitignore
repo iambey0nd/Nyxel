@@ -37,7 +37,6 @@ dbas_report_*.json
 dbas_poc_report_*.pdf
 dbas_remediation_report_*.pdf
 *.log
-ap_shah_text.txt
 server.py.bak
 DBAS_FRONTEND_old/
 target_deployment/

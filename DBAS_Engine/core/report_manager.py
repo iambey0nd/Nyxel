@@ -1541,9 +1541,9 @@ class ReportManager:
             canvas.setFont('Helvetica', 8)
             canvas.setFillColor(colors.HexColor('#64748b'))
             
-            # Product wordmark header on every page. (Previously embedded
-            # PPT-HEADER.png — a college/letterhead banner that does not belong
-            # on a shipped product's reports.)
+            # Product wordmark header on every page. (Previously embedded a
+            # static letterhead/branding image that does not belong on a
+            # shipped product's reports.)
             canvas.setFont('Helvetica-Bold', 15)
             canvas.setFillColor(colors.HexColor('#7c3aed'))
             canvas.drawString(54, 792 - 58, "NYXEL")
@@ -1924,9 +1924,9 @@ class ReportManager:
             canvas.setFont('Helvetica', 8)
             canvas.setFillColor(colors.HexColor('#64748b'))
             
-            # Product wordmark header on every page. (Previously embedded
-            # PPT-HEADER.png — a college/letterhead banner that does not belong
-            # on a shipped product's reports.)
+            # Product wordmark header on every page. (Previously embedded a
+            # static letterhead/branding image that does not belong on a
+            # shipped product's reports.)
             canvas.setFont('Helvetica-Bold', 15)
             canvas.setFillColor(colors.HexColor('#7c3aed'))
             canvas.drawString(54, 792 - 58, "NYXEL")
@@ -2134,9 +2134,9 @@ class ReportManager:
             canvas.setFont('Helvetica', 8)
             canvas.setFillColor(colors.HexColor('#64748b'))
             
-            # Product wordmark header on every page. (Previously embedded
-            # PPT-HEADER.png — a college/letterhead banner that does not belong
-            # on a shipped product's reports.)
+            # Product wordmark header on every page. (Previously embedded a
+            # static letterhead/branding image that does not belong on a
+            # shipped product's reports.)
             canvas.setFont('Helvetica-Bold', 15)
             canvas.setFillColor(colors.HexColor('#7c3aed'))
             canvas.drawString(54, 792 - 58, "NYXEL")
