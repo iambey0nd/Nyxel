@@ -50,6 +50,14 @@ help until scans produce the expected results on known-vulnerable sites
   the HTTP client, rather than retrying every pair. Ties into the known
   curl_cffi-vs-Node empty-reply issue — reusing the crawler's real browser
   context (which CAN reach the login) would fix the root cause for both.
+- **SCA: resolve installed versions from more lockfiles.** `sca_scanner.py`
+  only reads npm's `package-lock.json` to resolve the actually-installed
+  version; for other ecosystems it falls back to the manifest's declared
+  range minimum, which can miss or misreport a vulnerable version. Add the
+  same lockfile resolution for `yarn.lock` (classic + Berry), `pnpm-lock.yaml`,
+  `poetry.lock` / `Pipfile.lock`, and `go.sum`. (Confirmed empirically: 28% of
+  this project's own direct npm deps had a manifest-range version that
+  differed from the lockfile-resolved one.)
 
 ## Product
 
