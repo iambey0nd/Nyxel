@@ -1,7 +1,7 @@
 from __future__ import annotations
 import asyncio
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, parse_qsl
 from pathlib import Path
 
 from apex_components.smart_switch import SmartSwitch
@@ -23,12 +23,69 @@ from apex_components.bas_reporter import BASReporter
 CRAWL_CONCURRENCY = 4
 
 PRIORITY_KEYWORDS = [
-    'contact', 'about', 'team', 'staff', 'people', 'directory',
+    'contact', 'team', 'staff', 'people', 'directory',
     'login', 'signin', 'admin', 'dashboard', 'portal',
-    'register', 'signup', 'account', 'members', 'api', 'docs',
+    'register', 'signup', 'account', 'members', 'api',
 ]
 
+# Pages that are the LEAST useful to a DAST scan — static help/info/legal
+# content with no attack surface. On a bounded page budget these must be
+# crawled AFTER real application pages, never before them. Previously 'about'
+# and 'docs' were in PRIORITY_KEYWORDS (promoted), which — together with the
+# query-string boost below firing on doc nav params like ?doc=readme — spent
+# the budget on instructions/about/changelog pages while clean-path
+# application pages (e.g. DVWA's /vulnerabilities/xss_r/) got starved out and
+# never visited, so their forms were never tested at all.
+DEPRIORITIZE_KEYWORDS = [
+    'about', 'docs', 'documentation', 'instructions', 'changelog', 'readme',
+    'license', 'licence', 'help', 'faq', 'privacy', 'terms', 'phpinfo',
+]
+
+# Query params that do NOT make a URL worth prioritizing as injectable surface
+# — they select a document/view/language rather than feed a sink. A URL whose
+# query is ONLY these gets no query-string boost (e.g. instructions.php?doc=readme).
+LOW_VALUE_QUERY_PARAMS = {
+    'doc', 'lang', 'locale', 'language', 'theme', 'view', 'readme', 'license',
+    'ref', 'return', 'returnto', 'redirect_back', 'tab',
+}
+
+# Binary / non-HTML document and asset extensions. These are not HTML pages
+# with links or forms to crawl, so fetching them as "pages" just burns the
+# crawl budget (a single PDF previously took a page slot). Media is handled
+# separately by MediaDownloader; JS by JSIntel — neither needs a crawl slot.
+NON_HTML_EXTENSIONS = (
+    '.pdf', '.zip', '.tar', '.gz', '.tgz', '.rar', '.7z', '.doc', '.docx',
+    '.xls', '.xlsx', '.ppt', '.pptx', '.png', '.jpg', '.jpeg', '.gif', '.bmp',
+    '.svg', '.ico', '.webp', '.mp3', '.mp4', '.avi', '.mov', '.wmv', '.woff',
+    '.woff2', '.ttf', '.eot', '.css', '.exe', '.dmg', '.iso', '.bin',
+)
+
 LOGOUT_URL_PATTERN = re.compile(r'\b(log[-_]?out|sign[-_]?out|de-?auth|session[/_]?destroy)\b', re.I)
+
+
+def _is_non_html_document(url: str) -> bool:
+    """True for a URL whose path ends in a binary/asset extension — not a
+    crawlable HTML page. Checks the path only, so a query string doesn't hide
+    the extension (…/report.pdf?v=2)."""
+    try:
+        return urlparse(url).path.lower().rstrip('/').endswith(NON_HTML_EXTENSIONS)
+    except Exception:
+        return False
+
+
+def _normalize_url(url: str) -> str:
+    """Canonical form for dedup: drop the fragment (…#foo and …#bar are one
+    page) and collapse the bare origin to a trailing-slash root so
+    'http://h' and 'http://h/' aren't crawled as two separate pages."""
+    try:
+        p = urlparse(url)
+        path = p.path or '/'
+        rebuilt = f"{p.scheme}://{p.netloc}{path}"
+        if p.query:
+            rebuilt += f"?{p.query}"
+        return rebuilt
+    except Exception:
+        return url
 
 
 def host_in_scope(url: str, target_host: str) -> bool:
@@ -256,8 +313,18 @@ class ApexCollector:
         parsed = urlparse(url)
         if not parsed.path or parsed.path == '/':
             return 0
+        # Static help/info/legal pages go LAST — never ahead of real app pages
+        # on a bounded budget (they carry no attack surface).
+        if any(kw in url_lower for kw in DEPRIORITIZE_KEYWORDS):
+            return len(PRIORITY_KEYWORDS) + 3
+        # A query string is the real testable surface — but only when at least
+        # one param is something a sink would consume. A query that's purely
+        # document/view/language nav (e.g. ?doc=readme) is not injectable
+        # surface and must not outrank clean-path application pages.
         if parsed.query:
-            return 1
+            param_names = {k.lower() for k, _ in parse_qsl(parsed.query)}
+            if param_names and not param_names.issubset(LOW_VALUE_QUERY_PARAMS):
+                return 1
         for i, kw in enumerate(PRIORITY_KEYWORDS, start=2):
             if kw in url_lower:
                 return i
@@ -382,7 +449,10 @@ class ApexCollector:
         def _in_scope(u: str) -> bool:
             return host_in_scope(u, target_host)
         self._in_scope = _in_scope
-        seed  = [start_url] + [u for u in sitemap_urls if _in_scope(u)]
+        seed  = [_normalize_url(start_url)] + [
+            _normalize_url(u) for u in sitemap_urls
+            if _in_scope(u) and not _is_non_html_document(u)
+        ]
         queue = self._sort_queue(seed)
 
         results, count = [], 0
@@ -434,6 +504,14 @@ class ApexCollector:
                         # quietly stops finding anything real past that point.
                         if self.http_engine._cookies and _looks_like_logout(link):
                             continue
+                        # Don't spend a page slot on a binary/asset document
+                        # (PDF, image, archive) — it has no links/forms to crawl.
+                        if _is_non_html_document(link):
+                            continue
+                        # Normalize before every dedup check so '/path' and
+                        # '/path#frag' (and bare-origin vs '/') can't slip in as
+                        # separate pages and double-spend the budget.
+                        link = _normalize_url(link)
                         if (_in_scope(link)
                                 and link not in self.visited
                                 and link not in queue

@@ -2899,3 +2899,48 @@ class TestExploitChainCSPSpecificity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCrawlBudgetPrioritization(unittest.TestCase):
+    """The bounded crawl budget must go to real application pages, not be
+    starved by duplicate-root URLs, binary documents, or static help/info
+    pages. A DVWA benchmark spent its 15-page budget on '/' (twice), a PDF,
+    and instructions.php?doc= variants, so /vulnerabilities/xss_r/ was never
+    crawled and its reflected XSS went completely untested."""
+
+    def _engine(self):
+        import os, sys
+        apex = os.path.join(os.path.dirname(os.path.dirname(__file__)), "modules", "apex_collector")
+        if apex not in sys.path:
+            sys.path.insert(0, apex)
+        import engine
+        return engine
+
+    def test_root_and_fragment_normalization_dedupe(self):
+        n = self._engine()._normalize_url
+        self.assertEqual(n("http://h:4280"), n("http://h:4280/"),
+                         "bare origin and trailing-slash root must collapse to one page")
+        self.assertEqual(n("http://h/p#a"), n("http://h/p#b"),
+                         "fragments must not create distinct pages")
+        self.assertTrue(n("http://h/s?q=1").endswith("?q=1"),
+                        "a real query string must be preserved")
+
+    def test_binary_documents_are_not_crawlable_pages(self):
+        nd = self._engine()._is_non_html_document
+        for u in ("http://h/docs/guide.pdf", "http://h/a/logo.png?v=2", "http://h/x.zip"):
+            self.assertTrue(nd(u), f"{u} should be skipped from the crawl budget")
+        for u in ("http://h/vulnerabilities/xss_r/", "http://h/search?q=1"):
+            self.assertFalse(nd(u), f"{u} is a real page and must be crawlable")
+
+    def test_vuln_pages_outrank_help_and_doc_nav(self):
+        eng = self._engine()
+        score = eng.ApexCollector._priority_score.__get__(object())
+        home = score("http://h/")
+        lfi  = score("http://h/vulnerabilities/fi?page=include.php")
+        xss  = score("http://h/vulnerabilities/xss_r/")
+        instr = score("http://h/instructions.php?doc=readme")
+        about = score("http://h/about.php")
+        self.assertEqual(home, 0)
+        self.assertLess(lfi, xss, "an injectable ?page= surface should outrank a plain app page")
+        self.assertLess(xss, instr, "a vuln app page must be crawled before a doc-nav page")
+        self.assertLess(xss, about, "a vuln app page must be crawled before an about page")
