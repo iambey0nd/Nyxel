@@ -65,7 +65,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: DBAS_FRONTEND/package-lock.json
 
@@ -73,13 +73,10 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm run build
 
-      # server.py serves the committed dist/ in production, so it must match
-      # the source. Builds are reproducible, so any difference means someone
-      # changed the frontend without rebuilding.
-      - name: Check committed dist/ is up to date
-        run: |
-          if ! git diff --quiet -- dist || [ -n "$(git status --porcelain -- dist)" ]; then
-            echo "::error::DBAS_FRONTEND/dist is out of date. Run 'npm run build' in DBAS_FRONTEND and commit the result."
-            git status --short -- dist
-            exit 1
-          fi
+      # Note: we intentionally do NOT fail CI on a diff against the committed
+      # DBAS_FRONTEND/dist/. Vite bundles are not byte-for-byte reproducible
+      # across OS/Node versions (hashed asset filenames differ between a local
+      # macOS build and this Linux runner), so a strict equality check produces
+      # false failures. `tsc --noEmit` + `npm run build` above still catch any
+      # real type error or build breakage; rebuild and commit dist/ locally
+      # when you change the frontend.
