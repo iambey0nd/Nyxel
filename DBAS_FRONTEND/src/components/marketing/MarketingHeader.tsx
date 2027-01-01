@@ -7,7 +7,6 @@ import { cn } from '../../lib/utils'
 const NAV_LINKS = [
   { label: 'Features', to: '/features' },
   { label: 'Compliance', to: '/compliance' },
-  { label: 'Pricing', to: '/pricing' },
 ]
 
 export function MarketingHeader() {

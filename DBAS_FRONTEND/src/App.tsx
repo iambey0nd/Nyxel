@@ -5,7 +5,6 @@ import { ProtectedRoute } from './components/ProtectedRoute'
 import { LandingPage } from './pages/LandingPage'
 import { FeaturesPage } from './pages/FeaturesPage'
 import { CompliancePage } from './pages/CompliancePage'
-import { PricingPage } from './pages/PricingPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { PentestsPage } from './pages/PentestsPage'
 import { FindingsPage } from './pages/FindingsPage'
@@ -51,7 +50,6 @@ export default function App() {
             <Route path="/" element={<LandingPage />} />
             <Route path="/features" element={<FeaturesPage />} />
             <Route path="/compliance" element={<CompliancePage />} />
-            <Route path="/pricing" element={<PricingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/accept-invite" element={<AcceptInvitePage />} />
             <Route path="/verify-email" element={<VerifyEmailPage />} />

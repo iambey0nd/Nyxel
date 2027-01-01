@@ -3,11 +3,7 @@ import { Link } from 'react-router-dom'
 const LINKS = [
   { label: 'Features', to: '/features' },
   { label: 'Compliance', to: '/compliance' },
-  { label: 'Pricing', to: '/pricing' },
-  { label: 'Terms', to: '/legal/terms' },
   { label: 'Acceptable Use', to: '/legal/acceptable-use' },
-  { label: 'Privacy', to: '/legal/privacy' },
-  { label: 'Refunds', to: '/legal/refunds' },
 ]
 
 export function MarketingFooter() {

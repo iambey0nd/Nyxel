@@ -4,7 +4,7 @@ export const FEATURES: { icon: LucideIcon; title: string; description: string }[
   {
     icon: ScanSearch,
     title: 'Full-Spectrum DAST',
-    description: '19 live attack modules — SQLi, XSS, IDOR, SSRF, JWT abuse, smuggling, and more — run against your real running app.',
+    description: 'A full suite of live attack modules — SQLi, XSS, IDOR, SSRF, JWT abuse, smuggling, and more — run against your real running app.',
   },
   {
     icon: FileSearch,
@@ -60,6 +60,3 @@ export const COMPLIANCE_FRAMEWORKS = [
     description: 'The control catalog behind FedRAMP and most US federal security requirements.',
   },
 ]
-
-export type PlanCta = { label: string; kind: 'app' | 'mailto' }
-export const SALES_EMAIL = 'sales@nyxel.security'

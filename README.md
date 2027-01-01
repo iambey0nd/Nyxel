@@ -128,6 +128,12 @@ configuring it safely (SMTP, payment keys, the legal pages in
 If Nyxel is useful to you, consider **sponsoring** via the Sponsor button on the repo — it
 helps keep development going. Contributions (issues, PRs) are welcome too.
 
+> **A note on the name:** Nyxel was formerly called **DBAS**. You'll still see the `DBAS_`
+> prefix in a few places — the `DBAS_Engine/` and `DBAS_FRONTEND/` folders, the `DBAS_*`
+> environment variables, the session cookie and the internal database name. These are kept
+> as-is for stability (renaming them would break existing `.env` files and deployments);
+> they're purely internal identifiers and don't affect anything you interact with.
+
 ## License
 
 Nyxel is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see
