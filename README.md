@@ -54,6 +54,24 @@ CDN bot protection cleanly.
 
 ---
 
+## Screenshots
+
+![Nyxel landing page](docs/screenshots/01-landing.jpg)
+
+**Dashboard** — security posture across every pentest, with a findings trend and recent scans.
+![Nyxel dashboard](docs/screenshots/02-dashboard.jpg)
+
+**Report** — severity breakdown, automatic compliance-framework mapping (OWASP / PCI / SOC 2 / ISO 27001 / NIST), and honest "this scan is incomplete" caveats.
+![Nyxel report](docs/screenshots/03-report.jpg)
+
+**Findings** — every finding carries a CVSS score, a CWE, and a **confidence level** so you can tell what's proven from what's suggestive; chained findings are flagged as exploit chains.
+![Nyxel findings list](docs/screenshots/04-findings.jpg)
+
+**Finding detail** — drill into any finding for its evidence, remediation, and compliance mapping.
+![Nyxel finding detail](docs/screenshots/05-finding.jpg)
+
+---
+
 ## Quick start
 
 ### Option A — CLI only (simplest: no database, no accounts)
