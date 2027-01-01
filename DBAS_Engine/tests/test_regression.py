@@ -2850,3 +2850,52 @@ class TestLinkQueryPreservation(unittest.TestCase):
         self.assertTrue(links["internal"], "link should still be kept")
         self.assertFalse(any("utm_" in u for u in links["internal"]),
                          "pure-tracking params should be stripped")
+
+
+class TestExploitChainCSPSpecificity(unittest.TestCase):
+    """The stored_xss_no_csp chain asserts a missing Content-Security-Policy
+    in its narrative, but Missing_Security_Header covers ANY missing header.
+    The chain must only fire for the CSP case, never mislabel a missing
+    X-Frame-Options/HSTS as "no CSP"."""
+
+    def setUp(self):
+        from core.exploit_chain_analyzer import analyze_exploit_chains
+        self.analyze = analyze_exploit_chains
+        self.xss = {
+            "vulnerability": "Stored_XSS", "module": "XSS Scanner", "severity": "High",
+            "metric": "stored script executes", "request_data": {"url": "http://t/x"},
+        }
+
+    def _header(self, name):
+        return {
+            "vulnerability": "Missing_Security_Header", "module": "Apex Collector",
+            "severity": "Medium",
+            "metric": f"'{name}' header missing on 5/5 crawled page(s)",
+            "request_data": {"url": "http://t/x"},
+        }
+
+    def _chain_ids(self, pocs):
+        return [c["chain_id"] for c in self.analyze(pocs)["chains"]]
+
+    def test_fires_on_missing_csp(self):
+        ids = self._chain_ids({"XSS Scanner": [self.xss],
+                               "Apex Collector": [self._header("content-security-policy")]})
+        self.assertIn("stored_xss_no_csp", ids)
+
+    def test_does_not_fire_on_missing_non_csp_header(self):
+        ids = self._chain_ids({"XSS Scanner": [self.xss],
+                               "Apex Collector": [self._header("x-frame-options")]})
+        self.assertNotIn("stored_xss_no_csp", ids,
+                         "a missing X-Frame-Options must not trigger the 'no CSP' chain")
+
+    def test_narrative_names_csp_not_other_header(self):
+        res = self.analyze({"XSS Scanner": [self.xss],
+                            "Apex Collector": [self._header("content-security-policy"),
+                                               self._header("x-frame-options")]})
+        chain = next(c for c in res["chains"] if c["chain_id"] == "stored_xss_no_csp")
+        self.assertIn("content-security-policy", chain["narrative"].lower())
+        self.assertNotIn("x-frame-options", chain["narrative"].lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
