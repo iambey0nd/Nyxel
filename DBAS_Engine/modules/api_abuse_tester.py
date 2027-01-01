@@ -91,19 +91,14 @@ class APIAbuseTesterModule(BaseModule):
 
                 with lock:
                     status_tracker[status] += 1
-
-                    # If we bypassed rate-limiting (e.g., getting a 200 instead of 429 after many requests)
-                    # For simplicity, if we hit a 200 after 50 requests, we log the PoC
-                    if status == 200 and completed_requests > 50 and not first_bypass_captured:
-                        first_bypass_captured = True
-                        req_data = {
-                            "url": self.target,
-                            "method": "GET",
-                            "headers": dict(self.session.headers),
-                            "cookies": dict(cookies)
-                        }
-                        self.log_poc_event(
-                            test_name, req_data, f"Status 200 after {completed_requests} requests")
+                    # NOTE: no finding is logged here. A bare "200 after N
+                    # requests" mid-run is not a vulnerability on its own (a
+                    # homepage is meant to serve repeated GETs) and this
+                    # premature, ungated capture was a recurring false positive
+                    # ("Status 200 after 51 requests" against a site's homepage
+                    # root). The authoritative verdict — gated on an actual
+                    # throttle signal AND on the target being a meaningful
+                    # rate-limit endpoint — is decided once in run().
 
         threads = []
         for _ in range(concurrency):
